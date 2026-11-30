@@ -187,10 +187,17 @@ nft() { [ "${PTD_MISSING:-0}" = 0 ] || return 1; cat "$PTD_TEST_NFT"; }
 crontab() { cat "$PTD_TEST_CRON"; }
 hostname() {
     [ "${PTD_HOST_FAIL:-0}" = 0 ] || return 1
+    [ "${PTD_HOST_EMPTY:-0}" = 0 ] || return 0
     local host="${PTD_HOST:-demo-node.example.invalid}"
     if [ "${1:-}" = -s ]; then echo "${host%%.*}"; else echo "$host"; fi
 }
-uname() { if [ "${1:-}" = -n ]; then echo fallback.example.invalid; else command uname "$@"; fi; }
+uname() {
+    if [ "${1:-}" = -n ]; then
+        [ "${PTD_UNAME_FAIL:-0}" = 0 ] || return 1
+        [ "${PTD_UNAME_EMPTY:-0}" = 0 ] || return 0
+        echo fallback.example.invalid
+    else command uname "$@"; fi
+}
 ''' + body + '\n')
     return path
 
@@ -231,7 +238,7 @@ def actual_state(temp, name, drift=False):
 
 def ui_case(name):
     with tempfile.TemporaryDirectory(prefix='dog-ui-22-') as temp:
-        _, env = actual_state(temp, name, drift=name in ('U3', 'U4'))
+        _, env = actual_state(temp, name, drift=name in ('U3', 'U4', 'U8'))
         if name == 'U1':
             wrapper = actual_wrapper(temp, name, 'ui_title 测试; menu_clear')
             for setting, colored in [({'NO_COLOR': ''}, True), ({'NO_COLOR': '1'}, False), ({'TERM': 'dumb'}, False)]:
@@ -289,6 +296,21 @@ done''')
                 lines = plain(capture(100, env, wrapper, answers)).splitlines()
                 index = next(i for i, line in enumerate(lines) if re.match(r'^\s+0\. ', line))
                 assert set(lines[index - 1].strip()) == {'─'}, (function, lines[index-2:index+1])
+        elif name == 'U7':
+            wrapper = actual_wrapper(temp, name, 'ui_hostname')
+            for extra, expected in [({'PTD_HOST_EMPTY': '1'}, 'fallback'),
+                                    ({'PTD_HOST_EMPTY': '1', 'PTD_UNAME_EMPTY': '1'}, '未知主机'),
+                                    ({'PTD_HOST_EMPTY': '1', 'PTD_UNAME_FAIL': '1'}, '未知主机'),
+                                    ({'PTD_HOST_FAIL': '1', 'PTD_UNAME_EMPTY': '1'}, '未知主机')]:
+                assert plain(capture(80, env, wrapper, (), extra)).strip() == expected, (extra, expected)
+        elif name == 'U8':
+            wrapper = actual_wrapper(temp, name, 'show_dashboard')
+            raw = capture(80, env, wrapper, (), {'PTD_MISSING': '1'})
+            text = plain(raw)
+            hint = '■ nftables 规则缺失，建议执行 10. 系统自检/修复'
+            assert text.count(hint) == 1 and '▲ nftables' not in text, text
+            assert text.count('▲ 定时任务与配置不一致') == 1, text
+            assert '\x1b[0;31m' + hint in raw, raw
         elif name == 'U6':
             wrapper = actual_wrapper(temp, name, 'show_dashboard; ui_title "很长的子菜单标题用于验证四十列截断边界" "同样很长的副标题"')
             for columns in (60, 40):
@@ -418,5 +440,5 @@ if __name__ == '__main__':
         ui_case(sys.argv[2])
     else:
         main()
-        for ui_name in ('U1', 'U2', 'U3', 'U4', 'U5', 'U6', 'D-b'):
+        for ui_name in ('U1', 'U2', 'U3', 'U4', 'U5', 'U6', 'U7', 'U8', 'D-b'):
             ui_case(ui_name)

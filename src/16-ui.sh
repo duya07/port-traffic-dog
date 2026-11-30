@@ -111,8 +111,10 @@ ui_title() {
 
 ui_hostname() {
     local host
-    host=$(hostname -s 2>/dev/null) || host=$(uname -n 2>/dev/null) || host="未知主机"
-    printf '%s' "${host%%.*}"
+    host=$(hostname -s 2>/dev/null) || host=""
+    if [ -z "$host" ]; then host=$(uname -n 2>/dev/null) || host=""; fi
+    host="${host%%.*}"
+    printf '%s' "${host:-未知主机}"
 }
 
 # 菜单项：编号 文本 [变暗的附注]

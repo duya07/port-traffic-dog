@@ -1157,8 +1157,10 @@ ui_title() {
 
 ui_hostname() {
     local host
-    host=$(hostname -s 2>/dev/null) || host=$(uname -n 2>/dev/null) || host="未知主机"
-    printf '%s' "${host%%.*}"
+    host=$(hostname -s 2>/dev/null) || host=""
+    if [ -z "$host" ]; then host=$(uname -n 2>/dev/null) || host=""; fi
+    host="${host%%.*}"
+    printf '%s' "${host:-未知主机}"
 }
 
 # 菜单项：编号 文本 [变暗的附注]
@@ -6073,7 +6075,9 @@ show_dashboard() {
     else
         printf '  %b○ 未添加监控项%b   输入 1 添加\n' "$YELLOW" "$NC"
     fi
-    if [ "$nft_ok" = false ]; then
+    if [ "$table_ok" = false ]; then
+        echo -e "  ${RED}■ nftables 规则缺失，建议执行 10. 系统自检/修复${NC}"
+    elif [ "$nft_ok" = false ]; then
         echo -e "  ${YELLOW}▲ nftables 规则与配置不一致，建议执行 10. 系统自检/修复${NC}"
     fi
     if [ "$cron_ok" = false ]; then
