@@ -21,7 +21,7 @@ show_main_menu_options() {
     done
     cell=$((4 + lw + 4))   # 左列：编号“ 1. ”4 列 + 最长标签 + 列间距
     if [ $((3 + cell + 4 + rw)) -le "$columns" ]; then
-        printf '   %b%s%s%b\n' "$DIM" "$(ui_pad 监控项 "$cell")" 系统维护 "$NC"
+        printf '   %b%s%s%b\n' "$BOLD" "$(ui_pad 监控项 "$cell")" 系统维护 "$NC"
         rows=$(( split > n - split ? split : n - split ))
         for ((i = 0; i < rows; i++)); do
             printf '   '
@@ -39,9 +39,9 @@ show_main_menu_options() {
             printf '\n'
         done
     else
-        printf '   %b监控项%b\n' "$DIM" "$NC"
+        printf '   %b监控项%b\n' "$BOLD" "$NC"
         for ((i = 0; i < split; i++)); do ui_option $((i + 1)) "${MAIN_MENU_LABELS[i]}"; done
-        printf '   %b系统维护%b\n' "$DIM" "$NC"
+        printf '\n   %b系统维护%b\n' "$BOLD" "$NC"
         for ((i = split; i < n; i++)); do ui_option $((i + 1)) "${MAIN_MENU_LABELS[i]}"; done
     fi
     ui_rule
@@ -57,12 +57,13 @@ billing_mode_label() {
 _table_quota_cell() {
     local limit="$1" pct="$2" mode="$3" color="" filled i bar="" cbar="" ptxt
     if [ -z "$limit" ]; then printf '%s\037%s' 不限额 不限额; return 0; fi
-    if [ "$pct" -ge 100 ]; then color="$RED"; elif [ "$pct" -ge 90 ]; then color="$YELLOW"; fi
+    if [ "$pct" -ge 90 ]; then color="$RED"; elif [ "$pct" -ge 75 ]; then color="$YELLOW"; fi
     if [ "$mode" = compact ]; then
         printf '%s\037%s' "$limit $pct%" "$limit ${color}${pct}%${color:+$NC}"
         return 0
     fi
     filled=$(( (pct * 10 + 50) / 100 )); [ "$filled" -le 10 ] || filled=10
+    if [ "$pct" -gt 0 ] && [ "$filled" -eq 0 ]; then filled=1; fi
     for ((i = 0; i < 10; i++)); do if [ "$i" -lt "$filled" ]; then bar+="█"; else bar+="░"; fi; done
     cbar="${color:-$GREEN}${bar:0:filled}${NC}${DIM}${bar:filled}${NC}"
     printf -v ptxt '%*d%%' "${4:-3}" "$pct"
@@ -245,6 +246,7 @@ menu_edit_ports() {
         ui_option 3 "整组替换端口"
         ui_option 4 "拆出部分端口为新监控项（新项从 0 开始计）"
         ui_option 5 "把本项合并到另一个监控项（流量相加）"
+        ui_rule
         ui_option 0 "返回"
         ui_prompt 5 choice || return 0
         case "$choice" in
@@ -355,6 +357,7 @@ menu_billing_remark() {
     echo
     ui_option 1 "计费模式（当前：$(billing_mode_label "$(mget "$id" .billing_mode double)")）"
     ui_option 2 "备注（当前：${remark:-无}）"
+    ui_rule
     ui_option 0 "返回"
     ui_prompt 2 choice || return 0
     case "$choice" in
@@ -379,6 +382,7 @@ menu_config_io() {
     ui_title "配置导出/导入"
     ui_option 1 "导出配置与统计"
     ui_option 2 "导入配置包"
+    ui_rule
     ui_option 0 "返回"
     ui_prompt 2 choice || return 0
     case "$choice" in
@@ -389,18 +393,26 @@ menu_config_io() {
 }
 
 show_dashboard() {
-    local values='{}' total=0 count=0 machine state w
-    printf '\n %b%s v%s%b %b·%b %s\n' "$BOLD_CYAN" "$SCRIPT_NAME" "$SCRIPT_VERSION" "$NC" "$DIM" "$NC" "$(hostname)"
-    ui_rule
+    local values='{}' total=0 count=0 machine state state_label w nft_ok=true cron_ok=true table_ok=true
+    ui_title "$SCRIPT_NAME v$SCRIPT_VERSION" "$(ui_hostname)"
     if has_monitors; then
+        nft_table_exists || table_ok=false
+        nft_runtime_drift >/dev/null 2>&1 || nft_ok=false
+        cron_in_sync 2>/dev/null || cron_ok=false
         values=$(nft_read_values 2>/dev/null || echo '{}')
         count=$(monitor_ids | grep -c . || true)
         total=$(jq -rn --slurpfile c "$CONFIG_FILE" --argjson v "$values" '
             $c[0].monitors | to_entries | map(((($v[.key].in // 0) + ($v[.key].out // 0)) *
                 (if (.value.billing_mode // "double") == "single" then 1 else 2 end))) | add // 0' 2>/dev/null || echo 0)
-        if nft_table_exists; then state="${GREEN}● 监控中${NC}"; else state="${RED}● 规则缺失${NC}"; fi
+        if [ "$table_ok" = false ]; then
+            state_label="■ 规则缺失"; state="${RED}${state_label}${NC}"
+        elif [ "$nft_ok" = false ] || [ "$cron_ok" = false ]; then
+            state_label="▲ 需要自检"; state="${YELLOW}${state_label}${NC}"
+        else
+            state_label="● 监控中"; state="${GREEN}${state_label}${NC}"
+        fi
         total=$(format_bytes "$total")
-        ui_measure w "● 监控中   $count 个监控项   周期总流量 $total"
+        ui_measure w "$state_label   $count 个监控项   周期总流量 $total"
         if [ $((w + 2)) -le "$(ui_columns)" ]; then
             printf '  %b   %s 个监控项   周期总流量 %s\n' "$state" "$count" "$total"
         else
@@ -409,17 +421,17 @@ show_dashboard() {
     else
         printf '  %b○ 未添加监控项%b   输入 1 添加\n' "$YELLOW" "$NC"
     fi
+    if [ "$nft_ok" = false ]; then
+        echo -e "  ${YELLOW}▲ nftables 规则与配置不一致，建议执行 10. 系统自检/修复${NC}"
+    fi
+    if [ "$cron_ok" = false ]; then
+        echo -e "  ${YELLOW}▲ 定时任务与配置不一致，建议执行 10. 系统自检/修复${NC}"
+    fi
     machine=$(machine_traffic_summary 2>/dev/null || true)
     [ -z "$machine" ] || printf '  %b本机网卡本月%b  %s\n' "$DIM" "$NC" "$machine"
     has_monitors || return 0
     echo
     show_monitor_table "$values" || true
-    if ! nft_runtime_drift >/dev/null 2>&1; then
-        echo -e "  ${YELLOW}⚠ nftables 规则与配置不一致，建议执行 10. 系统自检/修复${NC}"
-    fi
-    if ! cron_in_sync 2>/dev/null; then
-        echo -e "  ${YELLOW}⚠ 定时任务与配置不一致，建议执行 10. 系统自检/修复${NC}"
-    fi
 }
 
 # 菜单动作在子 shell 中运行并重新打开 errexit：动作中途出错只结束这一个动作、回到菜单

@@ -322,6 +322,7 @@ manage_tc_recovery() {
     ui_option 2 "检测并按需重建，同时启用开机自动恢复"
     ui_option 3 "启用开机自动恢复"
     ui_option 4 "关闭开机自动恢复"
+    ui_rule
     ui_option 0 "返回主菜单"
     ui_prompt 4 tc_choice || return 0
     case "$tc_choice" in

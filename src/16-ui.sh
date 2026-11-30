@@ -1,5 +1,5 @@
 # ── 终端界面元素 ──────────────────────────────────────────────────
-# 约定：标题粗体青色，编号青色，分隔线、组标题与提示变暗；状态用绿/黄/红。
+# 约定：标题粗体青色，组标题无色粗体，编号青色，分隔线与提示变暗；状态用绿/黄/红。
 # 只画横线、不画右边框：东亚歧义宽度按双宽显示的终端会把右边框挤乱。
 # 宽度一律按“显示列数”计算（中日韩全角字符占 2 列）；bash 的 printf %-Ns 按字节补齐，不能用于中文。
 
@@ -93,10 +93,26 @@ ui_rule() {
 
 # 小节标题：空一行，标题与可选副标题，下接分隔线。
 ui_title() {
-    printf '\n %b%s%b' "$BOLD_CYAN" "$1" "$NC"
-    [ -z "${2:-}" ] || printf ' %b·%b %s' "$DIM" "$NC" "$2"
+    local title="$1" subtitle="${2:-}" max w available
+    max=$(( $(ui_columns) - 2 ))
+    ui_measure w "$title"
+    available=$((max - w - 3))
+    if [ -n "$subtitle" ] && [ "$available" -gt 0 ]; then
+        subtitle=$(ui_truncate "$subtitle" "$available")
+    else
+        subtitle=""
+        title=$(ui_truncate "$title" "$max")
+    fi
+    printf '\n %b%s%b' "$BOLD_CYAN" "$title" "$NC"
+    [ -z "$subtitle" ] || printf ' %b·%b %s' "$DIM" "$NC" "$subtitle"
     printf '\n'
     ui_rule
+}
+
+ui_hostname() {
+    local host
+    host=$(hostname -s 2>/dev/null) || host=$(uname -n 2>/dev/null) || host="未知主机"
+    printf '%s' "${host%%.*}"
 }
 
 # 菜单项：编号 文本 [变暗的附注]
@@ -123,7 +139,7 @@ ui_prompt() {
     read -r -p " 请选择 [${__ui_hint}]: " "$2"
 }
 
-# 清屏只在交互终端、非 dumb、未设置 NO_COLOR 时进行（clear 输出的是控制序列）。
+# 清屏只在交互终端、非 dumb、NO_COLOR 为空时进行（clear 输出的是控制序列）。
 menu_clear() {
-    if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ] && [ -z "${NO_COLOR+x}" ]; then clear 2>/dev/null || true; fi
+    if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ] && [ -z "${NO_COLOR:-}" ]; then clear 2>/dev/null || true; fi
 }

@@ -80,13 +80,13 @@ readonly DEFAULT_TRAFFIC_RETENTION_DAYS=400
 
 # 颜色：标题粗体青色、编号青色、次要信息变暗（SGR 2；不支持的终端按正常亮度显示，不会看不见）。
 # 2.0 及以前用深蓝（0;34）做标题和编号，在黑底终端上几乎看不清，2.1 起不再使用。
-if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ] && [ -z "${NO_COLOR+x}" ]; then
+if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ] && [ -z "${NO_COLOR:-}" ]; then
     RED='\033[0;31m'; YELLOW='\033[0;33m'; GREEN='\033[0;32m'; CYAN='\033[0;36m'
-    BOLD_CYAN='\033[1;36m'; DIM='\033[2m'; NC='\033[0m'
+    BOLD_CYAN='\033[1;36m'; BOLD='\033[1m'; DIM='\033[2m'; NC='\033[0m'
 else
-    RED=''; YELLOW=''; GREEN=''; CYAN=''; BOLD_CYAN=''; DIM=''; NC=''
+    RED=''; YELLOW=''; GREEN=''; CYAN=''; BOLD_CYAN=''; BOLD=''; DIM=''; NC=''
 fi
-readonly RED YELLOW GREEN CYAN BOLD_CYAN DIM NC
+readonly RED YELLOW GREEN CYAN BOLD_CYAN BOLD DIM NC
 
 readonly SHORT_CONNECT_TIMEOUT=5
 readonly DOG_REPO="${PORT_TRAFFIC_DOG_REPO:-duya07/port-traffic-dog}"
@@ -486,6 +486,7 @@ dependency_menu() {
         ui_option 2 "仅安装缺失依赖"
         ui_option 3 "查看本脚本新增包账本"
         ui_option 4 "卸载依赖"
+        ui_rule
         ui_option 0 "返回"
         ui_prompt 4 choice || return 0
         case "$choice" in
@@ -1044,7 +1045,7 @@ add_years_to_date() {
 }
 
 # ── 终端界面元素 ──────────────────────────────────────────────────
-# 约定：标题粗体青色，编号青色，分隔线、组标题与提示变暗；状态用绿/黄/红。
+# 约定：标题粗体青色，组标题无色粗体，编号青色，分隔线与提示变暗；状态用绿/黄/红。
 # 只画横线、不画右边框：东亚歧义宽度按双宽显示的终端会把右边框挤乱。
 # 宽度一律按“显示列数”计算（中日韩全角字符占 2 列）；bash 的 printf %-Ns 按字节补齐，不能用于中文。
 
@@ -1138,10 +1139,26 @@ ui_rule() {
 
 # 小节标题：空一行，标题与可选副标题，下接分隔线。
 ui_title() {
-    printf '\n %b%s%b' "$BOLD_CYAN" "$1" "$NC"
-    [ -z "${2:-}" ] || printf ' %b·%b %s' "$DIM" "$NC" "$2"
+    local title="$1" subtitle="${2:-}" max w available
+    max=$(( $(ui_columns) - 2 ))
+    ui_measure w "$title"
+    available=$((max - w - 3))
+    if [ -n "$subtitle" ] && [ "$available" -gt 0 ]; then
+        subtitle=$(ui_truncate "$subtitle" "$available")
+    else
+        subtitle=""
+        title=$(ui_truncate "$title" "$max")
+    fi
+    printf '\n %b%s%b' "$BOLD_CYAN" "$title" "$NC"
+    [ -z "$subtitle" ] || printf ' %b·%b %s' "$DIM" "$NC" "$subtitle"
     printf '\n'
     ui_rule
+}
+
+ui_hostname() {
+    local host
+    host=$(hostname -s 2>/dev/null) || host=$(uname -n 2>/dev/null) || host="未知主机"
+    printf '%s' "${host%%.*}"
 }
 
 # 菜单项：编号 文本 [变暗的附注]
@@ -1168,9 +1185,9 @@ ui_prompt() {
     read -r -p " 请选择 [${__ui_hint}]: " "$2"
 }
 
-# 清屏只在交互终端、非 dumb、未设置 NO_COLOR 时进行（clear 输出的是控制序列）。
+# 清屏只在交互终端、非 dumb、NO_COLOR 为空时进行（clear 输出的是控制序列）。
 menu_clear() {
-    if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ] && [ -z "${NO_COLOR+x}" ]; then clear 2>/dev/null || true; fi
+    if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ] && [ -z "${NO_COLOR:-}" ]; then clear 2>/dev/null || true; fi
 }
 
 # ── 配置（schema 2） ──────────────────────────────────────────────
@@ -3338,6 +3355,7 @@ manage_tc_recovery() {
     ui_option 2 "检测并按需重建，同时启用开机自动恢复"
     ui_option 3 "启用开机自动恢复"
     ui_option 4 "关闭开机自动恢复"
+    ui_rule
     ui_option 0 "返回主菜单"
     ui_prompt 4 tc_choice || return 0
     case "$tc_choice" in
@@ -4919,6 +4937,7 @@ manage_notification_channel() {
         ui_option 4 "立即发送一次测试报告"
         [ "$c" != telegram ] || ui_option 5 "切换 API 线路"
         ui_option 6 "关闭此通道"
+        ui_rule
         ui_option 0 "返回"
         ui_prompt 6 choice || return 0
         case "$choice" in
@@ -4992,6 +5011,7 @@ manage_notifications() {
         ui_option 2 "企业微信设置"
         ui_option 3 "选择推送的监控项"
         ui_option 4 "查看通知日志"
+        ui_rule
         ui_option 0 "返回"
         ui_prompt 4 choice || return 0
         case "$choice" in
@@ -5604,7 +5624,7 @@ show_main_menu_options() {
     done
     cell=$((4 + lw + 4))   # 左列：编号“ 1. ”4 列 + 最长标签 + 列间距
     if [ $((3 + cell + 4 + rw)) -le "$columns" ]; then
-        printf '   %b%s%s%b\n' "$DIM" "$(ui_pad 监控项 "$cell")" 系统维护 "$NC"
+        printf '   %b%s%s%b\n' "$BOLD" "$(ui_pad 监控项 "$cell")" 系统维护 "$NC"
         rows=$(( split > n - split ? split : n - split ))
         for ((i = 0; i < rows; i++)); do
             printf '   '
@@ -5622,9 +5642,9 @@ show_main_menu_options() {
             printf '\n'
         done
     else
-        printf '   %b监控项%b\n' "$DIM" "$NC"
+        printf '   %b监控项%b\n' "$BOLD" "$NC"
         for ((i = 0; i < split; i++)); do ui_option $((i + 1)) "${MAIN_MENU_LABELS[i]}"; done
-        printf '   %b系统维护%b\n' "$DIM" "$NC"
+        printf '\n   %b系统维护%b\n' "$BOLD" "$NC"
         for ((i = split; i < n; i++)); do ui_option $((i + 1)) "${MAIN_MENU_LABELS[i]}"; done
     fi
     ui_rule
@@ -5640,12 +5660,13 @@ billing_mode_label() {
 _table_quota_cell() {
     local limit="$1" pct="$2" mode="$3" color="" filled i bar="" cbar="" ptxt
     if [ -z "$limit" ]; then printf '%s\037%s' 不限额 不限额; return 0; fi
-    if [ "$pct" -ge 100 ]; then color="$RED"; elif [ "$pct" -ge 90 ]; then color="$YELLOW"; fi
+    if [ "$pct" -ge 90 ]; then color="$RED"; elif [ "$pct" -ge 75 ]; then color="$YELLOW"; fi
     if [ "$mode" = compact ]; then
         printf '%s\037%s' "$limit $pct%" "$limit ${color}${pct}%${color:+$NC}"
         return 0
     fi
     filled=$(( (pct * 10 + 50) / 100 )); [ "$filled" -le 10 ] || filled=10
+    if [ "$pct" -gt 0 ] && [ "$filled" -eq 0 ]; then filled=1; fi
     for ((i = 0; i < 10; i++)); do if [ "$i" -lt "$filled" ]; then bar+="█"; else bar+="░"; fi; done
     cbar="${color:-$GREEN}${bar:0:filled}${NC}${DIM}${bar:filled}${NC}"
     printf -v ptxt '%*d%%' "${4:-3}" "$pct"
@@ -5828,6 +5849,7 @@ menu_edit_ports() {
         ui_option 3 "整组替换端口"
         ui_option 4 "拆出部分端口为新监控项（新项从 0 开始计）"
         ui_option 5 "把本项合并到另一个监控项（流量相加）"
+        ui_rule
         ui_option 0 "返回"
         ui_prompt 5 choice || return 0
         case "$choice" in
@@ -5938,6 +5960,7 @@ menu_billing_remark() {
     echo
     ui_option 1 "计费模式（当前：$(billing_mode_label "$(mget "$id" .billing_mode double)")）"
     ui_option 2 "备注（当前：${remark:-无}）"
+    ui_rule
     ui_option 0 "返回"
     ui_prompt 2 choice || return 0
     case "$choice" in
@@ -5962,6 +5985,7 @@ menu_config_io() {
     ui_title "配置导出/导入"
     ui_option 1 "导出配置与统计"
     ui_option 2 "导入配置包"
+    ui_rule
     ui_option 0 "返回"
     ui_prompt 2 choice || return 0
     case "$choice" in
@@ -5972,18 +5996,26 @@ menu_config_io() {
 }
 
 show_dashboard() {
-    local values='{}' total=0 count=0 machine state w
-    printf '\n %b%s v%s%b %b·%b %s\n' "$BOLD_CYAN" "$SCRIPT_NAME" "$SCRIPT_VERSION" "$NC" "$DIM" "$NC" "$(hostname)"
-    ui_rule
+    local values='{}' total=0 count=0 machine state state_label w nft_ok=true cron_ok=true table_ok=true
+    ui_title "$SCRIPT_NAME v$SCRIPT_VERSION" "$(ui_hostname)"
     if has_monitors; then
+        nft_table_exists || table_ok=false
+        nft_runtime_drift >/dev/null 2>&1 || nft_ok=false
+        cron_in_sync 2>/dev/null || cron_ok=false
         values=$(nft_read_values 2>/dev/null || echo '{}')
         count=$(monitor_ids | grep -c . || true)
         total=$(jq -rn --slurpfile c "$CONFIG_FILE" --argjson v "$values" '
             $c[0].monitors | to_entries | map(((($v[.key].in // 0) + ($v[.key].out // 0)) *
                 (if (.value.billing_mode // "double") == "single" then 1 else 2 end))) | add // 0' 2>/dev/null || echo 0)
-        if nft_table_exists; then state="${GREEN}● 监控中${NC}"; else state="${RED}● 规则缺失${NC}"; fi
+        if [ "$table_ok" = false ]; then
+            state_label="■ 规则缺失"; state="${RED}${state_label}${NC}"
+        elif [ "$nft_ok" = false ] || [ "$cron_ok" = false ]; then
+            state_label="▲ 需要自检"; state="${YELLOW}${state_label}${NC}"
+        else
+            state_label="● 监控中"; state="${GREEN}${state_label}${NC}"
+        fi
         total=$(format_bytes "$total")
-        ui_measure w "● 监控中   $count 个监控项   周期总流量 $total"
+        ui_measure w "$state_label   $count 个监控项   周期总流量 $total"
         if [ $((w + 2)) -le "$(ui_columns)" ]; then
             printf '  %b   %s 个监控项   周期总流量 %s\n' "$state" "$count" "$total"
         else
@@ -5992,17 +6024,17 @@ show_dashboard() {
     else
         printf '  %b○ 未添加监控项%b   输入 1 添加\n' "$YELLOW" "$NC"
     fi
+    if [ "$nft_ok" = false ]; then
+        echo -e "  ${YELLOW}▲ nftables 规则与配置不一致，建议执行 10. 系统自检/修复${NC}"
+    fi
+    if [ "$cron_ok" = false ]; then
+        echo -e "  ${YELLOW}▲ 定时任务与配置不一致，建议执行 10. 系统自检/修复${NC}"
+    fi
     machine=$(machine_traffic_summary 2>/dev/null || true)
     [ -z "$machine" ] || printf '  %b本机网卡本月%b  %s\n' "$DIM" "$NC" "$machine"
     has_monitors || return 0
     echo
     show_monitor_table "$values" || true
-    if ! nft_runtime_drift >/dev/null 2>&1; then
-        echo -e "  ${YELLOW}⚠ nftables 规则与配置不一致，建议执行 10. 系统自检/修复${NC}"
-    fi
-    if ! cron_in_sync 2>/dev/null; then
-        echo -e "  ${YELLOW}⚠ 定时任务与配置不一致，建议执行 10. 系统自检/修复${NC}"
-    fi
 }
 
 # 菜单动作在子 shell 中运行并重新打开 errexit：动作中途出错只结束这一个动作、回到菜单

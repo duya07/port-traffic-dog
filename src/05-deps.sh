@@ -385,6 +385,7 @@ dependency_menu() {
         ui_option 2 "仅安装缺失依赖"
         ui_option 3 "查看本脚本新增包账本"
         ui_option 4 "卸载依赖"
+        ui_rule
         ui_option 0 "返回"
         ui_prompt 4 choice || return 0
         case "$choice" in

@@ -80,13 +80,13 @@ readonly DEFAULT_TRAFFIC_RETENTION_DAYS=400
 
 # 颜色：标题粗体青色、编号青色、次要信息变暗（SGR 2；不支持的终端按正常亮度显示，不会看不见）。
 # 2.0 及以前用深蓝（0;34）做标题和编号，在黑底终端上几乎看不清，2.1 起不再使用。
-if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ] && [ -z "${NO_COLOR+x}" ]; then
+if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ] && [ -z "${NO_COLOR:-}" ]; then
     RED='\033[0;31m'; YELLOW='\033[0;33m'; GREEN='\033[0;32m'; CYAN='\033[0;36m'
-    BOLD_CYAN='\033[1;36m'; DIM='\033[2m'; NC='\033[0m'
+    BOLD_CYAN='\033[1;36m'; BOLD='\033[1m'; DIM='\033[2m'; NC='\033[0m'
 else
-    RED=''; YELLOW=''; GREEN=''; CYAN=''; BOLD_CYAN=''; DIM=''; NC=''
+    RED=''; YELLOW=''; GREEN=''; CYAN=''; BOLD_CYAN=''; BOLD=''; DIM=''; NC=''
 fi
-readonly RED YELLOW GREEN CYAN BOLD_CYAN DIM NC
+readonly RED YELLOW GREEN CYAN BOLD_CYAN BOLD DIM NC
 
 readonly SHORT_CONNECT_TIMEOUT=5
 readonly DOG_REPO="${PORT_TRAFFIC_DOG_REPO:-duya07/port-traffic-dog}"

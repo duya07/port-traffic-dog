@@ -351,6 +351,7 @@ manage_notification_channel() {
         ui_option 4 "立即发送一次测试报告"
         [ "$c" != telegram ] || ui_option 5 "切换 API 线路"
         ui_option 6 "关闭此通道"
+        ui_rule
         ui_option 0 "返回"
         ui_prompt 6 choice || return 0
         case "$choice" in
@@ -424,6 +425,7 @@ manage_notifications() {
         ui_option 2 "企业微信设置"
         ui_option 3 "选择推送的监控项"
         ui_option 4 "查看通知日志"
+        ui_rule
         ui_option 0 "返回"
         ui_prompt 4 choice || return 0
         case "$choice" in

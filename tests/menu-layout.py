@@ -178,6 +178,132 @@ def check_table(screen, label):
     return 'wide' if '█' in '\n'.join(screen) else 'compact'
 
 
+def actual_wrapper(temp, name, body):
+    """2.2 新用例只桩外部 nft/crontab/hostname/uname，运行真实漂移检测。"""
+    path = Path(temp) / f'actual-{name}.sh'
+    path.write_text('''#!/bin/bash
+source <(sed '$d' "$1")
+nft() { [ "${PTD_MISSING:-0}" = 0 ] || return 1; cat "$PTD_TEST_NFT"; }
+crontab() { cat "$PTD_TEST_CRON"; }
+hostname() {
+    [ "${PTD_HOST_FAIL:-0}" = 0 ] || return 1
+    local host="${PTD_HOST:-demo-node.example.invalid}"
+    if [ "${1:-}" = -s ]; then echo "${host%%.*}"; else echo "$host"; fi
+}
+uname() { if [ "${1:-}" = -n ]; then echo fallback.example.invalid; else command uname "$@"; fi; }
+''' + body + '\n')
+    return path
+
+
+def actual_state(temp, name, drift=False):
+    state, env = new_state(temp, name)
+    (state / 'installed.sh').write_text('# synthetic installation\n')
+    env.update(PORT_TRAFFIC_DOG_INSTALL_PATH=str(state / 'installed.sh'),
+               TRAFFICCOP_TC_STATE_FILE=str(state / 'ntc-state'), TRAFFICCOP_CONFIG_FILE=str(state / 'ntc-config'),
+               TRAFFICCOP_MONITOR_SCRIPT=str(state / 'ntc-monitor.sh'), TRAFFIC_TOOLS_TC_LOCK_FILE=str(state / 'tc.lock'),
+               TRAFFIC_TOOLS_TC_RECOVERY_RUNNER=str(state / 'runner.sh'), TRAFFIC_TOOLS_TC_RECOVERY_UNIT_FILE=str(state / 'runner.service'))
+    desired = subprocess.run(['/bin/bash', '-c', 'source <(sed \'$d\' "$1"); nft_desired_json',
+                              'test', str(PRODUCT)], env=env, capture_output=True, text=True, check=True)
+    want = json.loads(desired.stdout)
+    objects = []
+    for counter in want['counters']:
+        mid, direction = counter.removeprefix('ptd_').rsplit('_', 1)
+        objects.append({'counter': {'name': counter, 'bytes': VALUES[mid][direction]}})
+    objects += [{'quota': {'name': key, 'bytes': limit, 'used': 0}} for key, limit in want['quotas'].items()]
+    for chain, rules in dict(want['chains'], input=[], output=[], forward=[]).items():
+        objects.append({'chain': {'name': chain}})
+        for rule in rules:
+            kinds, _, comment = rule.partition('#')
+            objects.append({'rule': {'chain': chain, 'comment': comment, 'expr': [{kind: {}} for kind in kinds.split('+')]}})
+    for key, ports in want['maps'].items():
+        elems = [[{'range': list(map(int, port.split('-')))} if '-' in port else int(port), {'jump': {'target': target}}]
+                 for port, target in ports.items()]
+        objects.append({'map': {'name': key, 'elem': elems}})
+    if drift:
+        objects = [obj for obj in objects if obj.get('counter', {}).get('name') != 'ptd_m1_in']
+    (state / 'nft.json').write_text(json.dumps({'nftables': objects}))
+    cron = subprocess.run(['/bin/bash', '-c', 'source <(sed \'$d\' "$1"); desired_dog_cron_lines',
+                           'test', str(PRODUCT)], env=env, capture_output=True, text=True, check=True).stdout
+    (state / 'crontab').write_text('' if drift else cron)
+    env.update(PTD_TEST_NFT=str(state / 'nft.json'), PTD_TEST_CRON=str(state / 'crontab'))
+    return state, env
+
+
+def ui_case(name):
+    with tempfile.TemporaryDirectory(prefix='dog-ui-22-') as temp:
+        _, env = actual_state(temp, name, drift=name in ('U3', 'U4'))
+        if name == 'U1':
+            wrapper = actual_wrapper(temp, name, 'ui_title 测试; menu_clear')
+            for setting, colored in [({'NO_COLOR': ''}, True), ({'NO_COLOR': '1'}, False), ({'TERM': 'dumb'}, False)]:
+                raw = capture(80, env, wrapper, (), setting)
+                assert ('\x1b[' in raw) == colored, (name, setting, repr(raw))
+            assert '\x1b[' not in subprocess.run(['/bin/bash', str(wrapper), str(PRODUCT)], env=env,
+                                                  capture_output=True, text=True, check=True).stdout
+        elif name == 'U2':
+            wrapper = actual_wrapper(temp, name, 'show_main_menu_options')
+            for columns in (80, 60):
+                raw = capture(columns, env, wrapper, ())
+                headings = [line for line in raw.splitlines() if plain(line).strip().startswith('监控项')]
+                assert headings and all('\x1b[1m' in line and '\x1b[2m' not in line for line in headings), (name, raw)
+                if columns == 60:
+                    lines = plain(raw).splitlines()
+                    index = next(i for i, line in enumerate(lines) if line.strip() == '系统维护')
+                    assert not lines[index - 1].strip(), (name, lines[index-2:index+1])
+        elif name in ('U3', 'U4'):
+            wrapper = actual_wrapper(temp, name, 'show_dashboard')
+            raw = capture(80, env, wrapper, ())
+            text = plain(raw)
+            if name == 'U3':
+                assert '▲ 需要自检' in text and '● 监控中' not in text, text
+                assert text.count('nftables 规则与配置不一致') == text.count('定时任务与配置不一致') == 1, text
+                assert text.index('需要自检') < text.index('nftables 规则') < text.index('定时任务') < text.index('本机网卡'), text
+                missing = plain(capture(80, env, wrapper, (), {'PTD_MISSING': '1'}))
+                assert '■ 规则缺失' in missing and '● 监控中' not in missing, missing
+                _, healthy = actual_state(temp, 'healthy')
+                assert '● 监控中' in plain(capture(80, healthy, wrapper, ()))
+            else:
+                assert '⚠' not in text and text.count('▲') >= 2, text
+                notice = actual_wrapper(temp, 'notice', 'build_status_report || true')
+                assert '⚠️' in plain(capture(80, env, notice, (), {'PTD_MISSING': '1'}))
+        elif name == 'U5':
+            wrapper = actual_wrapper(temp, name, '''for pct in 1 74 75 89 90 100; do
+cell=$(_table_quota_cell 1GB "$pct" wide); printf '%b\\n' "$cell"
+cell=$(_table_quota_cell 1GB "$pct" compact); printf '%b\\n' "$cell"
+done''')
+            lines = capture(80, env, wrapper, ()).splitlines()
+            for pct, pair in zip((1, 74, 75, 89, 90, 100), zip(lines[::2], lines[1::2])):
+                color = '\x1b[0;31m' if pct >= 90 else '\x1b[0;33m' if pct >= 75 else None
+                for line in pair:
+                    colored = line.split('\x1f')[1]
+                    assert (color in colored) if color else ('\x1b[0;31m' not in colored and '\x1b[0;33m' not in colored), (pct, repr(line))
+                if pct == 1:
+                    assert '█' in plain(pair[0]).split('\x1f')[0], pair
+        elif name == 'D-b':
+            for function, answers in [('manage_notifications', (b'0\n',)),
+                                      ('manage_notification_channel telegram', (b'0\n',)),
+                                      ('dependency_menu', (b'0\n',)), ('manage_tc_recovery', (b'0\n',)),
+                                      ('menu_edit_ports', (b'm1\n', b'0\n')),
+                                      ('menu_billing_remark', (b'm1\n', b'0\n')),
+                                      ('menu_config_io', (b'0\n',))]:
+                wrapper = actual_wrapper(temp, name, 'ip() { return 1; }; tc() { return 1; }; systemctl() { return 1; }; ' + function)
+                lines = plain(capture(100, env, wrapper, answers)).splitlines()
+                index = next(i for i, line in enumerate(lines) if re.match(r'^\s+0\. ', line))
+                assert set(lines[index - 1].strip()) == {'─'}, (function, lines[index-2:index+1])
+        elif name == 'U6':
+            wrapper = actual_wrapper(temp, name, 'show_dashboard; ui_title "很长的子菜单标题用于验证四十列截断边界" "同样很长的副标题"')
+            for columns in (60, 40):
+                for extra in ({}, {'PTD_HOST_FAIL': '1'}, {'PTD_HOST': 'longhost' * 20}):
+                    text = plain(capture(columns, env, wrapper, (), extra))
+                    assert '.example.invalid' not in text, text
+                    if extra.get('PTD_HOST_FAIL'):
+                        assert 'fallback' in text, text
+                    title_lines = [line for line in text.splitlines() if '端口流量狗' in line or '很长的子菜单' in line]
+                    assert title_lines and all(width(line) <= columns - 1 for line in title_lines), title_lines
+        else:
+            raise AssertionError(name)
+    print(f'{name}: PASS')
+
+
 def main():
     labels = int(subprocess.run(
         ['/bin/bash', '-c', 'source <(sed \'$d\' "$1"); echo "${#MAIN_MENU_LABELS[@]}"', 'x', str(PRODUCT)],
@@ -190,7 +316,7 @@ def main():
                     'narrow': ('one-column', 'card'), 'tiny': ('one-column', 'card'),
                     'no-color': ('two-columns', 'compact'), 'dumb': ('one-column', 'card')}
         for columns, extra, label in [(100, {}, 'wide'), (80, {}, 'medium'), (60, {}, 'narrow'), (40, {}, 'tiny'),
-                                      (80, {'NO_COLOR': ''}, 'no-color'), (40, {'TERM': 'dumb'}, 'dumb')]:
+                                      (80, {'NO_COLOR': '1'}, 'no-color'), (40, {'TERM': 'dumb'}, 'dumb')]:
             _, env = new_state(temp, label)
             raw = capture(columns, env, wrapper, (b'99\n', b'0\n'), extra)
             text = plain(raw)
@@ -287,4 +413,10 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    import sys
+    if len(sys.argv) == 3 and sys.argv[1] == '--ui-case':
+        ui_case(sys.argv[2])
+    else:
+        main()
+        for ui_name in ('U1', 'U2', 'U3', 'U4', 'U5', 'U6', 'D-b'):
+            ui_case(ui_name)
