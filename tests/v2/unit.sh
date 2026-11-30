@@ -308,5 +308,8 @@ grep -q TEARDOWN "$T/import-backup.out"; eq "导入备份失败：未拆除运�
 eq "导入备份失败：返回 1" "$(tail -n1 "$T/import-backup.out")" "rc=1"
 cmp -s "$CONFIG_FILE" "$T/config-base.json"; eq "导入备份失败：现有配置未改动" "$?" "0"
 
+bash "$ROOT/tests/v2/audit-2.2.sh"
+eq "2.2 审查回归" "$?" 0
+
 echo "通过 $PASS，失败 $FAIL"
 [ "$FAIL" -eq 0 ]

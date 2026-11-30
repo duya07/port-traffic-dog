@@ -9,22 +9,23 @@ if [[ -z "${WECOM_MAX_RETRIES:-}" ]]; then
     readonly WECOM_MAX_TIMEOUT=15
 fi
 
-wecom_update_config_file() {
+wecom_update_config_file() (
     if declare -F update_config_file >/dev/null 2>&1; then
         update_config_file "$@"
         return
     fi
-
-    local jq_filter="$1"
+    local jq_filter="$1" temp_file
     shift
-    local temp_file
-    temp_file=$(mktemp)
-    if jq "$@" "$jq_filter" "$CONFIG_FILE" > "$temp_file" && mv "$temp_file" "$CONFIG_FILE"; then
-        return 0
-    fi
-    rm -f "$temp_file"
-    return 1
-}
+    # 独立加载旧模块时也串行读改写，临时文件与配置同目录。
+    exec 7>>"${CONFIG_FILE}.lock" || return 1
+    flock -x 7 || return 1
+    temp_file=$(mktemp "${CONFIG_FILE}.tmp.XXXXXX") || return 1
+    trap 'rm -f "$temp_file"' EXIT
+    jq -e "$@" "$jq_filter" "$CONFIG_FILE" > "$temp_file" || return 1
+    jq -es 'length == 1 and (.[0] | type == "object")' "$temp_file" >/dev/null || return 1
+    chmod 600 "$temp_file" || return 1
+    mv -f "$temp_file" "$CONFIG_FILE"
+)
 
 wecom_is_enabled() {
     local enabled=$(jq -r '.notifications.wecom.enabled // false' "$CONFIG_FILE")
@@ -226,13 +227,18 @@ wecom_configure_webhook() {
         server_name="$default_server_name"
     fi
 
-    # 原子性配置更新：确保配置完整性
+    echo -e "${BLUE}=== 状态通知间隔设置 ===${NC}"
+    local interval
+    interval=$(select_notification_interval) || return 1
+
+    # 全部输入成功后一次性保存，取消/输入失败不留下半套配置。
     if ! wecom_update_config_file '.notifications.wecom.webhook_url = $webhook_url |
         .notifications.wecom.server_name = $server_name |
         .notifications.wecom.enabled = true |
-        .notifications.wecom.status_notifications.enabled = true' \
+        .notifications.wecom.status_notifications.enabled = true |
+        .notifications.wecom.status_notifications.interval = $interval' \
        --arg webhook_url "$webhook_url" \
-       --arg server_name "$server_name"; then
+       --arg server_name "$server_name" --arg interval "$interval"; then
         echo -e "${RED}配置保存失败，请检查 $CONFIG_FILE${NC}"
         return 1
     fi
@@ -240,10 +246,6 @@ wecom_configure_webhook() {
     echo -e "${GREEN}基本配置保存成功！${NC}"
     echo
 
-    echo -e "${BLUE}=== 状态通知间隔设置 ===${NC}"
-    local interval=$(select_notification_interval)
-
-    update_config ".notifications.wecom.status_notifications.interval = \"$interval\""
     echo -e "${GREEN}状态通知间隔已设置为: $interval${NC}"
 
     # 立即生效

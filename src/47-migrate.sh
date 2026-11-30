@@ -117,13 +117,17 @@ migrate_from_legacy() {
     dog_lock || return 75
     ts=$(date +%Y%m%d-%H%M%S)
     dir="$BACKUP_DIR/migrate-1.5-$ts"
-    mkdir -p "$dir" && chmod 700 "$dir"
-    cp -p "$CONFIG_FILE" "$dir/" 2>/dev/null || true
-    local f
+    local f backup_rc=0
+    if ! mkdir -p "$dir" || ! chmod 700 "$dir" || ! cp -p "$CONFIG_FILE" "$dir/"; then
+        dog_unlock; dog_error "迁移备份失败，旧配置未改动"; return 1
+    fi
     for f in "$TRAFFIC_DATA_FILE" "$TRAFFIC_STATS_FILE" "$CONFIG_DIR/reset_history.log"; do
-        [ -f "$f" ] && cp -p "$f" "$dir/"
+        if [ -f "$f" ]; then cp -p "$f" "$dir/" || backup_rc=1; fi
     done
-    [ -d "$CONFIG_DIR/notifications" ] && cp -rp "$CONFIG_DIR/notifications" "$dir/"
+    if [ -d "$CONFIG_DIR/notifications" ]; then cp -rp "$CONFIG_DIR/notifications" "$dir/" || backup_rc=1; fi
+    if [ "$backup_rc" -ne 0 ]; then
+        dog_unlock; dog_error "迁移备份不完整，旧配置未改动"; return 1
+    fi
     crontab -l > "$dir/crontab.txt" 2>/dev/null || true
     nft list table "$NFT_FAMILY" "$NFT_TABLE" > "$dir/nft-table.nft" 2>/dev/null || true
     { iface=$(get_default_interface 2>/dev/null) && tc -s class show dev "$iface" && tc filter show dev "$iface" parent 1:0; } \

@@ -5,7 +5,7 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 if [ "${1:-}" != --case ]; then
     failures=0
-    for name in legacy-quota-disabled legacy-backup-fallback backup-query-failure backup-partial download-atomic update-backup-failure months-invalid notify-bounded notify-alert-failure; do
+    for name in legacy-quota-disabled legacy-backup-fallback backup-query-failure backup-partial download-atomic update-backup-failure months-invalid notify-bounded notify-alert-failure migrate-backup-failure telegram-atomic wecom-atomic telegram-cancel wecom-cancel config-guards telegram-save wecom-save; do
         if bash "$0" --case "$name"; then echo "PASS $name"; else echo "FAIL $name"; failures=$((failures + 1)); fi
     done
     echo "audit-2.2: failures=$failures"
@@ -108,5 +108,78 @@ case "$2" in
         rc=0; send_status_report telegram || rc=$?
         [ "$rc" -eq 1 ]
         if grep -q '已发送告警' "$NOTIFY_LOG_FILE"; then exit 1; fi ;;
+    migrate-backup-failure)
+        printf '%s\n' "$legacy" > "$CONFIG_FILE"
+        before=$(sha256sum "$CONFIG_FILE")
+        cp() { return 1; }
+        ip() { return 1; }
+        tc() { return 0; }
+        nft() { if [ "$1" = -j ]; then echo '{"nftables":[]}'; else cat >/dev/null; fi; }
+        if migrate_from_legacy > "$T/migrate.out" 2>&1; then echo 'migration ignored incomplete backup' >&2; exit 1; fi
+        [ "$(sha256sum "$CONFIG_FILE")" = "$before" ] ;;
+    telegram-atomic|wecom-atomic)
+        channel="${2%-atomic}"
+        source "$ROOT/$channel.sh"
+        helper="${channel}_update_config_file"
+        before=$(sha256sum "$CONFIG_FILE")
+        for filter in empty false 'invalid['; do
+            if "$helper" "$filter" >/dev/null 2>&1; then echo 'invalid output accepted' >&2; exit 1; fi
+            [ "$(sha256sum "$CONFIG_FILE")" = "$before" ]
+        done
+        echo '{"counter":0}' > "$CONFIG_FILE"
+        for _ in {1..12}; do "$helper" '.counter += 1' & done
+        wait
+        [ "$(jq -r .counter "$CONFIG_FILE")" = 12 ] ;;
+    telegram-cancel|wecom-cancel)
+        channel="${2%-cancel}"
+        source "$ROOT/$channel.sh"
+        BLUE=''
+        before=$(sha256sum "$CONFIG_FILE")
+        sleep() { :; }
+        curl() { return 22; }
+        nft() { return 1; }
+        if [ "$channel" = telegram ]; then
+            printf '12345:SYNTHETIC_TOKEN\n-1001\n合成服务器\n9\n' > "$T/input"
+            if telegram_configure_bot < "$T/input" > "$T/configure.out" 2>&1; then :; fi
+        else
+            printf 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=SYNTHETIC_KEY\n合成服务器\n9\n' > "$T/input"
+            if wecom_configure_webhook < "$T/input" > "$T/configure.out" 2>&1; then :; fi
+        fi
+        [ "$(sha256sum "$CONFIG_FILE")" = "$before" ] ;;
+    config-guards)
+        add_monitor_fixture
+        before=$(sha256sum "$CONFIG_FILE")
+        for filter in empty false null 'invalid['; do
+            if config_update "$filter" >/dev/null 2>&1; then exit 1; fi
+            [ "$(sha256sum "$CONFIG_FILE")" = "$before" ]
+        done
+        for _ in {1..12}; do config_update '.global.data_retention_days += 1' & done
+        wait
+        [ "$(jq -r .global.data_retention_days "$CONFIG_FILE")" = 412 ]
+        remark='引号"与反斜线\及中文'
+        monitor_set_remark m1 "$remark"
+        [ "$(jq -r .monitors.m1.remark "$CONFIG_FILE")" = "$remark" ] ;;
+    telegram-save|wecom-save)
+        channel="${2%-save}"
+        source "$ROOT/$channel.sh"
+        BLUE=''
+        sleep() { :; }
+        curl() { return 22; }
+        nft() { return 1; }
+        echo 0 > "$T/writes"
+        mv() {
+            local n
+            if [ "${!#}" = "$CONFIG_FILE" ]; then n=$(< "$T/writes"); echo "$((n + 1))" > "$T/writes"; fi
+            command mv "$@"
+        }
+        if [ "$channel" = telegram ]; then
+            printf '12345:SYNTHETIC_TOKEN\n-1001\n合成"名称\n4\n' > "$T/input"
+            if telegram_configure_bot < "$T/input" > "$T/configure.out" 2>&1; then :; fi
+        else
+            printf 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=SYNTHETIC_KEY\n合成"名称\n4\n' > "$T/input"
+            if wecom_configure_webhook < "$T/input" > "$T/configure.out" 2>&1; then :; fi
+        fi
+        jq -e --arg c "$channel" '.notifications[$c] | .enabled and .server_name == "合成\"名称" and .status_notifications.enabled and .status_notifications.interval == "1h"' "$CONFIG_FILE" >/dev/null
+        [ "$(< "$T/writes")" = 1 ] ;;
     *) exit 2 ;;
 esac
