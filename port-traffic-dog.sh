@@ -1750,17 +1750,32 @@ nft_render_table() {
 
 # 读取全部监控项当前原始计数：{id:{in,out,quota_used}}；表不存在时输出 {}。
 nft_read_values() {
-    local rt="${1:-}"
+    local rt="${1:-}" backup="${2:-}"
+    [ -n "$backup" ] || backup='{}'
     if [ -z "$rt" ]; then
         rt=$(nft_runtime_json 2>/dev/null) || { echo '{}'; return 0; }
     fi
     [ "$rt" != "null" ] || { echo '{}'; return 0; }
-    jq -c '
+    jq -c --argjson bak "$backup" '
         .counters as $c | .quotas as $q |
         [ $c | keys[] | capture("^ptd_(?<id>m[0-9]+)_(in|out)$")? | .id ] | unique |
-        map({(.): {in: ($c["ptd_\(.)_in"] // 0), out: ($c["ptd_\(.)_out"] // 0),
-                   quota_used: ($q["ptd_\(.)_quota"].used // 0)}}) | add // {}
+        map({(.): {in: ($c["ptd_\(.)_in"] // $bak[.].in // 0), out: ($c["ptd_\(.)_out"] // $bak[.].out // 0),
+                   quota_used: ($q["ptd_\(.)_quota"].used // $bak[.].quota_used // 0)}}) | add // {}
     ' <<< "$rt"
+}
+
+# 灾备与统计只接受完整快照；缺失已启用的配额也不能当成已用 0。
+nft_read_values_checked() {
+    local rt monitors
+    rt=$(nft_runtime_json 2>/dev/null) || return 1
+    monitors=$(jq -c '.monitors' "$CONFIG_FILE") || return 1
+    jq -en --argjson rt "$rt" --argjson ms "$monitors" '
+        $rt != null and all($ms | to_entries[]; .key as $id | .value as $m |
+            ($rt.counters | has("ptd_\($id)_in") and has("ptd_\($id)_out")) and
+            (if $m.quota.enabled == true and $m.quota.monthly_limit != "unlimited"
+             then ($rt.quotas | has("ptd_\($id)_quota")) else true end))
+    ' >/dev/null 2>&1 || return 1
+    nft_read_values "$rt"
 }
 
 # 读取单个监控项原始计数，输出 "in out quota_used"；不存在返回 1。
@@ -1828,9 +1843,9 @@ nft_desired_json() {
 
 # 整表重建：优先保留内核当前计数，缺失的再从灾备文件补。调用方持有 Dog 锁。
 nft_rebuild_all() {
-    local values backup
-    values=$(nft_read_values)
+    local values backup rt
     backup=$(traffic_backup_values)
+    if rt=$(nft_runtime_json 2>/dev/null); then values=$(nft_read_values "$rt" "$backup") || return 1; else values='{}'; fi
     values=$(jq -cn --argjson cur "$values" --argjson bak "$backup" '$bak + $cur')
     nft_render_table "$values" | nft_apply || return 1
     dog_log_event runtime_restore 0
@@ -1955,15 +1970,8 @@ traffic_backup_write() {
 }
 
 traffic_backup_save() {
-    local rt ids values
-    # 一次快照同时验证和转换；读取失败或任一方向计数缺失时保留旧灾备。
-    rt=$(nft_runtime_json 2>/dev/null) || return 1
-    ids=$(jq -c '.monitors | keys' "$CONFIG_FILE") || return 1
-    jq -en --argjson rt "$rt" --argjson ids "$ids" '
-        $rt != null and all($ids[]; . as $id |
-            ($rt.counters | has("ptd_\($id)_in") and has("ptd_\($id)_out")))
-    ' >/dev/null 2>&1 || return 1
-    values=$(nft_read_values "$rt") || return 1
+    local values
+    values=$(nft_read_values_checked) || return 1
     traffic_backup_write "$values"
 }
 
@@ -2063,12 +2071,8 @@ stats_retention_days() {
 stats_snapshot() {
     local values stats today cutoff ids
     nft_table_exists || return 1
-    values=$(nft_read_values)
+    values=$(nft_read_values_checked) || return 1
     ids=$(jq -c '.monitors | keys' "$CONFIG_FILE") || return 1
-    # 有监控项却一个计数都读不到：规则异常，禁止用 0 覆盖统计与灾备。
-    if [ "$ids" != "[]" ] && [ "$values" = "{}" ]; then
-        return 1
-    fi
     stats=$(stats_load)
     today=$(get_current_date)
     cutoff=$(add_days_to_date "$today" "-$(stats_retention_days)")
@@ -2922,22 +2926,11 @@ migrate_from_legacy() {
     echo -e "${CYAN}检测到 1.5.x 配置，开始迁移到 2.0（监控项改为稳定 ID，可直接增删端口）...${NC}"
     dog_lock || return 75
     ts=$(date +%Y%m%d-%H%M%S)
-    dir="$BACKUP_DIR/migrate-1.5-$ts"
-    local f backup_rc=0
-    if ! mkdir -p "$dir" || ! chmod 700 "$dir" || ! cp -p "$CONFIG_FILE" "$dir/"; then
-        dog_unlock; dog_error "迁移备份失败，旧配置未改动"; return 1
-    fi
-    for f in "$TRAFFIC_DATA_FILE" "$TRAFFIC_STATS_FILE" "$CONFIG_DIR/reset_history.log"; do
-        if [ -f "$f" ]; then cp -p "$f" "$dir/" || backup_rc=1; fi
-    done
-    if [ -d "$CONFIG_DIR/notifications" ]; then cp -rp "$CONFIG_DIR/notifications" "$dir/" || backup_rc=1; fi
-    if [ "$backup_rc" -ne 0 ]; then
+    mkdir -p "$BACKUP_DIR" || { dog_unlock; return 1; }
+    dir=$(mktemp -d "$BACKUP_DIR/migrate-1.5-$ts.XXXXXX") || { dog_unlock; return 1; }
+    if ! backup_dog_state "$dir"; then
         dog_unlock; dog_error "迁移备份不完整，旧配置未改动"; return 1
     fi
-    crontab -l > "$dir/crontab.txt" 2>/dev/null || true
-    nft list table "$NFT_FAMILY" "$NFT_TABLE" > "$dir/nft-table.nft" 2>/dev/null || true
-    { iface=$(get_default_interface 2>/dev/null) && tc -s class show dev "$iface" && tc filter show dev "$iface" parent 1:0; } \
-        > "$dir/tc-state.txt" 2>/dev/null || true
 
     old_data=$(cat "$TRAFFIC_DATA_FILE" 2>/dev/null || echo '{}')
     old_stats=$(cat "$TRAFFIC_STATS_FILE" 2>/dev/null || echo '{}')
@@ -2955,49 +2948,47 @@ migrate_from_legacy() {
     fi
     new_values=$(jq -c --argjson m "$idmap" 'with_entries(.key = $m[.key] | .value |= del(.source))' <<< "$values")
 
-    _migrate_rollback() {
-        cp -p "$dir/config.json" "$CONFIG_FILE" 2>/dev/null || true
-        [ -f "$dir/traffic_data.json" ] && cp -p "$dir/traffic_data.json" "$TRAFFIC_DATA_FILE"
-        [ -f "$dir/traffic_stats.json" ] && cp -p "$dir/traffic_stats.json" "$TRAFFIC_STATS_FILE"
-        if [ -s "$dir/nft-table.nft" ]; then
-            { printf 'add table %s\ndelete table %s\n' "$(nft_t)" "$(nft_t)"; cat "$dir/nft-table.nft"; } | nft -f - 2>/dev/null || true
-        fi
-        [ -f "$dir/crontab.txt" ] && crontab "$dir/crontab.txt" 2>/dev/null || true
-    }
-
-    printf '%s\n' "$new_cfg" | atomic_write "$CONFIG_FILE" 600 || { dog_unlock; return 1; }
-    if ! nft_render_table "$new_values" | nft_apply; then
-        _migrate_rollback
-        dog_unlock
-        dog_error "nftables 新规则写入失败，已恢复 1.5.x 状态（备份：$dir）"
-        dog_log_event migrate 1
-        return 1
+    printf '%s\n' "$new_cfg" | atomic_write "$CONFIG_FILE" 600 || rc=1
+    if [ "$rc" -eq 0 ]; then nft_render_table "$new_values" | nft_apply || rc=1; fi
+    if [ "$rc" -eq 0 ]; then traffic_backup_write "$new_values" || rc=1; fi
+    if [ "$rc" -eq 0 ]; then
+        legacy_build_stats "$old_stats" "$idmap" "$old_cfg" | atomic_write "$TRAFFIC_STATS_FILE" 600 || rc=1
     fi
-    traffic_backup_write "$new_values" || rc=1
-    legacy_build_stats "$old_stats" "$idmap" "$old_cfg" | atomic_write "$TRAFFIC_STATS_FILE" 600 || rc=1
-    stats_rebaseline_all || true
-    # 当期已完成的重置记录（防止迁移后对同一到期日重复清零）
-    if [ -f "$CONFIG_DIR/reset_history.log" ]; then
-        local hist="{}" line key due id next
+    if [ "$rc" -eq 0 ]; then stats_rebaseline_all || rc=1; fi
+    # 先写成功才删除旧日志；所有后续失败都恢复同一个完整恢复点。
+    if [ "$rc" -eq 0 ] && [ -f "$CONFIG_DIR/reset_history.log" ]; then
+        local hist="{}" key due id next
         while IFS='|' read -r _ key _ due _; do
             id=$(jq -r --arg k "$key" '.[$k] // empty' <<< "$idmap")
             [ -n "$id" ] && is_valid_date "$due" || continue
             next=$(jq -r --arg id "$id" '.monitors[$id].reset_policy.next_reset_date // ""' <<< "$new_cfg")
             [ "$due" = "$next" ] || continue
-            hist=$(jq -c --arg id "$id" --arg d "$due" '.[$id] = [{due: $d, at: "migrated", in: 0, out: 0}]' <<< "$hist")
+            hist=$(jq -c --arg id "$id" --arg d "$due" '.[$id] = [{due: $d, at: "migrated", in: 0, out: 0}]' <<< "$hist") || { rc=1; break; }
         done < "$CONFIG_DIR/reset_history.log"
-        printf '%s\n' "$hist" | atomic_write "$RESET_HISTORY_FILE" 600 || true
-        rm -f "$CONFIG_DIR/reset_history.log"
+        if [ "$rc" -eq 0 ]; then printf '%s\n' "$hist" | atomic_write "$RESET_HISTORY_FILE" 600 || rc=1; fi
     fi
-    if [ "$legacy_tc" = "true" ]; then
-        legacy_remove_tc_objects "$old_cfg" || rc=1
-        tc_restore_all || { rc=1; dog_error "限速规则迁移未完成，请运行 dog --repair"; }
-    else
-        tc_write_interop || true
+    if [ "$rc" -eq 0 ]; then
+        if [ "$legacy_tc" = "true" ]; then
+            legacy_remove_tc_objects "$old_cfg" && tc_restore_all || rc=1
+        else
+            tc_write_interop || rc=1
+        fi
     fi
-    rm -rf "$CONFIG_DIR/notifications"
+    if [ "$rc" -eq 0 ]; then cron_sync || rc=1; fi
+    if [ "$rc" -eq 0 ]; then
+        rm -f "$CONFIG_DIR/reset_history.log" && rm -rf "$CONFIG_DIR/notifications" || rc=1
+    fi
+    if [ "$rc" -ne 0 ]; then
+        if restore_dog_state "$dir"; then
+            dog_error "迁移失败，已恢复 1.5.x 状态（备份：$dir）"
+        else
+            dog_error "迁移失败且恢复不完整，请保留备份并人工恢复：$dir"
+        fi
+        dog_unlock
+        dog_log_event migrate 1
+        return 1
+    fi
     dog_unlock
-    cron_sync || rc=1
     dog_log_event migrate "$rc"
     echo -e "${GREEN}迁移完成：$(jq '.monitors | length' <<< "$new_cfg") 个监控项，流量计数与配额已按原值保留。备份位于 $dir${NC}"
     jq -r --argjson v "$values" 'to_entries[] | "  \(.value)  ←  端口 \(.key)（计数来源：\($v[.key].source)）"' <<< "$idmap"
@@ -5279,6 +5270,51 @@ machine_traffic_summary() {
     printf '入 %s / 出 %s' "$(format_bytes "$rx")" "$(format_bytes "$tx")"
 }
 
+# ── 更新与迁移的共同恢复点 ────────────────────────────────────────
+# 只在持有 Dog 锁时调用；目录须新建，避免把两次操作的备份混在一起。
+# 新增状态文件时，备份与恢复必须共用这份白名单。
+readonly DOG_STATE_FILES=(config.json traffic_data.json traffic_stats.json reset_history.json reset_history.log tc-interop.json machine_traffic.json)
+
+backup_dog_state() {
+    local dir="$1" name tables
+    mkdir -p "$dir" && chmod 700 "$dir" || return 1
+    for name in "${DOG_STATE_FILES[@]}"; do
+        if [ -f "$CONFIG_DIR/$name" ]; then cp -p "$CONFIG_DIR/$name" "$dir/$name" || return 1; fi
+    done
+    if [ -d "$CONFIG_DIR/notifications" ]; then cp -rp "$CONFIG_DIR/notifications" "$dir/notifications" || return 1; fi
+    # 读取失败不留下可供回滚使用的空文件；无法区分权限错误时停止变更。
+    if ! read_root_crontab > "$dir/crontab.txt"; then rm -f "$dir/crontab.txt"; return 1; fi
+    if ! nft list table "$NFT_FAMILY" "$NFT_TABLE" > "$dir/nft-table.nft" 2>/dev/null; then
+        rm -f "$dir/nft-table.nft"
+        tables=$(nft -j list tables 2>/dev/null) || return 1
+        jq -e --arg f "$NFT_FAMILY" --arg n "$NFT_TABLE" '
+            [.nftables[] | .table? // empty | select(.family == $f and .name == $n)] | length == 0
+        ' <<< "$tables" >/dev/null || return 1
+    elif [ ! -s "$dir/nft-table.nft" ]; then
+        return 1
+    fi
+    printf 'complete\n' > "$dir/state-complete"
+}
+
+restore_dog_state() {
+    local dir="$1" name rc=0
+    [ -f "$dir/state-complete" ] || return 1
+    for name in "${DOG_STATE_FILES[@]}"; do
+        if [ -f "$dir/$name" ]; then cp -p "$dir/$name" "$CONFIG_DIR/$name" || rc=1
+        else rm -f "$CONFIG_DIR/$name" || rc=1
+        fi
+    done
+    rm -rf "$CONFIG_DIR/notifications" || rc=1
+    if [ -d "$dir/notifications" ]; then cp -rp "$dir/notifications" "$CONFIG_DIR/notifications" || rc=1; fi
+    if [ -s "$dir/nft-table.nft" ]; then
+        { printf 'add table %s\ndelete table %s\n' "$(nft_t)" "$(nft_t)"; cat "$dir/nft-table.nft"; } | nft -f - 2>/dev/null || rc=1
+    elif nft_table_exists; then
+        nft delete table "$NFT_FAMILY" "$NFT_TABLE" || rc=1
+    fi
+    if [ -f "$dir/crontab.txt" ]; then crontab "$dir/crontab.txt" 2>/dev/null || rc=1; fi
+    return "$rc"
+}
+
 # ── 安装、更新、卸载 ──────────────────────────────────────────────
 # 更新只接受 GitHub Release 资产，并用同一 Release 的 SHA256SUMS 校验；镜像只用于加速，
 # 不论从哪个源下载都必须通过哈希校验。
@@ -5369,7 +5405,15 @@ post_update() {
     return "$rc"
 }
 
-update_dog() {
+# 更新锁独立于 Dog 状态锁；新进程 --post-update 可照常获取 Dog 锁。
+update_dog() (
+    mkdir -p "$(dirname "$DOG_LOCK_FILE")" || return 1
+    exec 6>"${DOG_LOCK_FILE}.update" || return 1
+    flock -w "$DOG_LOCK_WAIT" 6 || return 75
+    update_dog_locked "$@"
+)
+
+update_dog_locked() {
     local force="${1:-}" tmp sums new cur ver backup guard_installed=false rc=0
     tmp=$(mktemp -d) || return 1
     sums="$tmp/SHA256SUMS"; new="$tmp/port-traffic-dog.sh"
@@ -5396,19 +5440,18 @@ update_dog() {
     if [ "$guard_installed" = "true" ]; then
         release_download_verified port-ip-guard.sh "$tmp/port-ip-guard.sh" "$sums" || { rm -rf "$tmp"; return 1; }
     fi
-    backup="$BACKUP_DIR/update-$(date +%Y%m%d-%H%M%S)"
-    if ! mkdir -p "$backup" || ! chmod 700 "$backup"; then
-        rm -rf "$tmp"; dog_error "无法创建更新备份目录，已停止更新"; return 1
-    fi
+    dog_lock || { rm -rf "$tmp"; return 75; }
+    mkdir -p "$BACKUP_DIR" || { dog_unlock; rm -rf "$tmp"; return 1; }
+    backup=$(mktemp -d "$BACKUP_DIR/update-$(date +%Y%m%d-%H%M%S).XXXXXX") || { dog_unlock; rm -rf "$tmp"; return 1; }
     local f backup_rc=0
-    for f in "$INSTALLED_SCRIPT_PATH" "$CONFIG_FILE" "$TRAFFIC_DATA_FILE" "$TRAFFIC_STATS_FILE" "$IP_GUARD_SCRIPT_PATH"; do
+    for f in "$INSTALLED_SCRIPT_PATH" "$IP_GUARD_SCRIPT_PATH"; do
         if [ -f "$f" ]; then cp -p "$f" "$backup/" || backup_rc=1; fi
     done
-    if [ "$backup_rc" -ne 0 ]; then
-        rm -rf "$tmp"; dog_error "更新备份不完整，已停止更新，原文件未改动"; return 1
+    if [ "$backup_rc" -ne 0 ] || ! backup_dog_state "$backup"; then
+        dog_unlock; rm -rf "$tmp"; dog_error "更新备份不完整，已停止更新，原文件未改动"; return 1
     fi
-    crontab -l > "$backup/crontab.txt" 2>/dev/null || true
-    atomic_write "$INSTALLED_SCRIPT_PATH" 755 < "$new" || { rm -rf "$tmp"; return 1; }
+    atomic_write "$INSTALLED_SCRIPT_PATH" 755 < "$new" || { dog_unlock; rm -rf "$tmp"; return 1; }
+    dog_unlock
     if [ "$guard_installed" = "true" ]; then
         if ! install_ip_guard_script_file "$tmp/port-ip-guard.sh"; then
             rc=1
@@ -5417,17 +5460,23 @@ update_dog() {
         fi
     fi
     create_shortcut || true
-    if ! "$INSTALLED_SCRIPT_PATH" --post-update; then
+    if [ "$rc" -ne 0 ] || ! "$INSTALLED_SCRIPT_PATH" --post-update; then
         echo -e "${RED}新版本维护失败，正在恢复更新前的文件...${NC}" >&2
-        cp -p "$backup/port-traffic-dog.sh" "$INSTALLED_SCRIPT_PATH" 2>/dev/null || true
-        for f in config.json traffic_data.json traffic_stats.json; do
-            [ -f "$backup/$f" ] && cp -p "$backup/$f" "$CONFIG_DIR/$f"
-        done
-        [ -f "$backup/port-ip-guard.sh" ] && cp -p "$backup/port-ip-guard.sh" "$IP_GUARD_SCRIPT_PATH"
-        [ -f "$backup/crontab.txt" ] && crontab "$backup/crontab.txt" 2>/dev/null || true
+        local rollback_rc=0
+        if dog_lock; then
+            if [ -f "$backup/port-traffic-dog.sh" ]; then cp -p "$backup/port-traffic-dog.sh" "$INSTALLED_SCRIPT_PATH" || rollback_rc=1
+            else rm -f "$INSTALLED_SCRIPT_PATH" || rollback_rc=1
+            fi
+            if [ -f "$backup/port-ip-guard.sh" ]; then cp -p "$backup/port-ip-guard.sh" "$IP_GUARD_SCRIPT_PATH" || rollback_rc=1; fi
+            restore_dog_state "$backup" || rollback_rc=1
+            dog_unlock
+        else rollback_rc=1
+        fi
         rm -rf "$tmp"
-        dog_log_event install_rollback 0
-        dog_error "已恢复到 $cur（备份 $backup）"
+        dog_log_event install_rollback "$rollback_rc"
+        if [ "$rollback_rc" -eq 0 ]; then dog_error "已恢复到 $cur（备份 $backup）"
+        else dog_error "恢复不完整，请保留备份并人工恢复：$backup"
+        fi
         return 1
     fi
     rm -rf "$tmp"

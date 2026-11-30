@@ -73,7 +73,7 @@ export TRAFFIC_TOOLS_TC_RECOVERY_RUNNER="$T/runner.sh" TRAFFIC_TOOLS_TC_RECOVERY
 PASS=0; FAIL=0
 ok() { PASS=$((PASS + 1)); echo "ok   - $*"; }
 bad() { FAIL=$((FAIL + 1)); echo "FAIL - $*"; }
-nft_bytes() { nft -j list counter inet port_traffic_monitor "$1" 2>/dev/null | jq -r '.nftables[] | .counter? // empty | .bytes'; }
+nft_bytes() { nft -j list counter inet port_traffic_monitor "$1" 2>/dev/null | jq -er '.nftables[] | .counter? // empty | .bytes | select(type == "number" and . >= 0)'; }
 cfg() { jq -r "$1" /etc/port-traffic-dog/config.json; }
 installed_version() { awk -F'"' '/^readonly SCRIPT_VERSION=/ { print $2; exit }' /usr/local/bin/port-traffic-dog.sh; }
 
@@ -265,6 +265,7 @@ done
 CURL
 chmod +x "$T/stub/curl"
 target_version=$(awk -F'"' '/^readonly SCRIPT_VERSION=/ { print $2; exit }' "$ROOT/port-traffic-dog.sh")
+[[ "$target_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { bad "无法读取目标版本"; exit 1; }
 for previous in 2.0.0 2.1.0; do
     for method in update migrate; do
         echo "# $previous → $target_version ($method)"
@@ -278,8 +279,10 @@ for previous in 2.0.0 2.1.0; do
         jq '.monitors.m1.remark="合成节点\"A" | .monitors.m1.expiry_date="2099-12-31"' /etc/port-traffic-dog/config.json > "$T/modern.json"
         if [ "$previous" = 2.1.0 ]; then jq '.monitors.m1.notify=false' "$T/modern.json" > /etc/port-traffic-dog/config.json; else cp "$T/modern.json" /etc/port-traffic-dog/config.json; fi
         printf '{"schema":2,"monitors":{"m1":{"last":null,"daily":{"2026-11-29":{"in":123,"out":45}}}}}\n' > /etc/port-traffic-dog/traffic_stats.json
-        send_udp 8443 172 3
-        before_in=$(nft_bytes ptd_m1_in)
+        send_udp 8443 172 3 || { bad "$previous $method 发送测试流量失败"; continue; }
+        if ! before_in=$(nft_bytes ptd_m1_in) || ! [[ "$before_in" =~ ^[0-9]+$ ]] || [ "$before_in" -le 0 ]; then
+            bad "$previous $method 升级前没有有效非零计数"; continue
+        fi
         before_cfg=$(jq -Sc . /etc/port-traffic-dog/config.json)
         if [ "$method" = update ]; then
             bash /usr/local/bin/port-traffic-dog.sh --update --force > "$T/modern.out" 2>&1
@@ -292,7 +295,12 @@ for previous in 2.0.0 2.1.0; do
         [ "$(nft_bytes ptd_m1_in)" = "$before_in" ] && ok "$previous $method 计数无损" || bad "$previous $method 计数改变"
         jq -e '.monitors.m1.daily["2026-11-29"] == {in:123,out:45}' /etc/port-traffic-dog/traffic_stats.json >/dev/null && ok "$previous $method 历史统计保留" || bad "$previous $method 历史统计改变"
         [ "$(grep -c -- '--tick' "$T/crontab")" -eq 1 ] && grep -q backup.sh "$T/crontab" && ok "$previous $method cron 唯一且用户行保留" || bad "$previous $method cron 改变"
-        bash /usr/local/bin/port-traffic-dog.sh --post-update > "$T/modern.out" 2>&1 && [ "$(nft_bytes ptd_m1_in)" = "$before_in" ] && ok "$previous $method post-update 重复执行无损" || bad "$previous $method post-update 失败"
+        post_cron_before=$(crontab -l) || { bad "$previous $method 无法读取重跑前 cron"; continue; }
+        bash /usr/local/bin/port-traffic-dog.sh --post-update > "$T/modern.out" 2>&1 &&
+            [ "$(nft_bytes ptd_m1_in)" = "$before_in" ] &&
+            [ "$(jq -Sc . /etc/port-traffic-dog/config.json)" = "$before_cfg" ] &&
+            [ "$(crontab -l)" = "$post_cron_before" ] &&
+            ok "$previous $method post-update 重复执行计数/配置/cron无损" || bad "$previous $method post-update 失败或状态改变"
     done
 done
 

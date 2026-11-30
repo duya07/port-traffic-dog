@@ -17,15 +17,8 @@ traffic_backup_write() {
 }
 
 traffic_backup_save() {
-    local rt ids values
-    # 一次快照同时验证和转换；读取失败或任一方向计数缺失时保留旧灾备。
-    rt=$(nft_runtime_json 2>/dev/null) || return 1
-    ids=$(jq -c '.monitors | keys' "$CONFIG_FILE") || return 1
-    jq -en --argjson rt "$rt" --argjson ids "$ids" '
-        $rt != null and all($ids[]; . as $id |
-            ($rt.counters | has("ptd_\($id)_in") and has("ptd_\($id)_out")))
-    ' >/dev/null 2>&1 || return 1
-    values=$(nft_read_values "$rt") || return 1
+    local values
+    values=$(nft_read_values_checked) || return 1
     traffic_backup_write "$values"
 }
 

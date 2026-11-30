@@ -88,7 +88,15 @@ post_update() {
     return "$rc"
 }
 
-update_dog() {
+# 更新锁独立于 Dog 状态锁；新进程 --post-update 可照常获取 Dog 锁。
+update_dog() (
+    mkdir -p "$(dirname "$DOG_LOCK_FILE")" || return 1
+    exec 6>"${DOG_LOCK_FILE}.update" || return 1
+    flock -w "$DOG_LOCK_WAIT" 6 || return 75
+    update_dog_locked "$@"
+)
+
+update_dog_locked() {
     local force="${1:-}" tmp sums new cur ver backup guard_installed=false rc=0
     tmp=$(mktemp -d) || return 1
     sums="$tmp/SHA256SUMS"; new="$tmp/port-traffic-dog.sh"
@@ -115,19 +123,18 @@ update_dog() {
     if [ "$guard_installed" = "true" ]; then
         release_download_verified port-ip-guard.sh "$tmp/port-ip-guard.sh" "$sums" || { rm -rf "$tmp"; return 1; }
     fi
-    backup="$BACKUP_DIR/update-$(date +%Y%m%d-%H%M%S)"
-    if ! mkdir -p "$backup" || ! chmod 700 "$backup"; then
-        rm -rf "$tmp"; dog_error "无法创建更新备份目录，已停止更新"; return 1
-    fi
+    dog_lock || { rm -rf "$tmp"; return 75; }
+    mkdir -p "$BACKUP_DIR" || { dog_unlock; rm -rf "$tmp"; return 1; }
+    backup=$(mktemp -d "$BACKUP_DIR/update-$(date +%Y%m%d-%H%M%S).XXXXXX") || { dog_unlock; rm -rf "$tmp"; return 1; }
     local f backup_rc=0
-    for f in "$INSTALLED_SCRIPT_PATH" "$CONFIG_FILE" "$TRAFFIC_DATA_FILE" "$TRAFFIC_STATS_FILE" "$IP_GUARD_SCRIPT_PATH"; do
+    for f in "$INSTALLED_SCRIPT_PATH" "$IP_GUARD_SCRIPT_PATH"; do
         if [ -f "$f" ]; then cp -p "$f" "$backup/" || backup_rc=1; fi
     done
-    if [ "$backup_rc" -ne 0 ]; then
-        rm -rf "$tmp"; dog_error "更新备份不完整，已停止更新，原文件未改动"; return 1
+    if [ "$backup_rc" -ne 0 ] || ! backup_dog_state "$backup"; then
+        dog_unlock; rm -rf "$tmp"; dog_error "更新备份不完整，已停止更新，原文件未改动"; return 1
     fi
-    crontab -l > "$backup/crontab.txt" 2>/dev/null || true
-    atomic_write "$INSTALLED_SCRIPT_PATH" 755 < "$new" || { rm -rf "$tmp"; return 1; }
+    atomic_write "$INSTALLED_SCRIPT_PATH" 755 < "$new" || { dog_unlock; rm -rf "$tmp"; return 1; }
+    dog_unlock
     if [ "$guard_installed" = "true" ]; then
         if ! install_ip_guard_script_file "$tmp/port-ip-guard.sh"; then
             rc=1
@@ -136,17 +143,23 @@ update_dog() {
         fi
     fi
     create_shortcut || true
-    if ! "$INSTALLED_SCRIPT_PATH" --post-update; then
+    if [ "$rc" -ne 0 ] || ! "$INSTALLED_SCRIPT_PATH" --post-update; then
         echo -e "${RED}新版本维护失败，正在恢复更新前的文件...${NC}" >&2
-        cp -p "$backup/port-traffic-dog.sh" "$INSTALLED_SCRIPT_PATH" 2>/dev/null || true
-        for f in config.json traffic_data.json traffic_stats.json; do
-            [ -f "$backup/$f" ] && cp -p "$backup/$f" "$CONFIG_DIR/$f"
-        done
-        [ -f "$backup/port-ip-guard.sh" ] && cp -p "$backup/port-ip-guard.sh" "$IP_GUARD_SCRIPT_PATH"
-        [ -f "$backup/crontab.txt" ] && crontab "$backup/crontab.txt" 2>/dev/null || true
+        local rollback_rc=0
+        if dog_lock; then
+            if [ -f "$backup/port-traffic-dog.sh" ]; then cp -p "$backup/port-traffic-dog.sh" "$INSTALLED_SCRIPT_PATH" || rollback_rc=1
+            else rm -f "$INSTALLED_SCRIPT_PATH" || rollback_rc=1
+            fi
+            if [ -f "$backup/port-ip-guard.sh" ]; then cp -p "$backup/port-ip-guard.sh" "$IP_GUARD_SCRIPT_PATH" || rollback_rc=1; fi
+            restore_dog_state "$backup" || rollback_rc=1
+            dog_unlock
+        else rollback_rc=1
+        fi
         rm -rf "$tmp"
-        dog_log_event install_rollback 0
-        dog_error "已恢复到 $cur（备份 $backup）"
+        dog_log_event install_rollback "$rollback_rc"
+        if [ "$rollback_rc" -eq 0 ]; then dog_error "已恢复到 $cur（备份 $backup）"
+        else dog_error "恢复不完整，请保留备份并人工恢复：$backup"
+        fi
         return 1
     fi
     rm -rf "$tmp"

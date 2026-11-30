@@ -34,12 +34,8 @@ stats_retention_days() {
 stats_snapshot() {
     local values stats today cutoff ids
     nft_table_exists || return 1
-    values=$(nft_read_values)
+    values=$(nft_read_values_checked) || return 1
     ids=$(jq -c '.monitors | keys' "$CONFIG_FILE") || return 1
-    # 有监控项却一个计数都读不到：规则异常，禁止用 0 覆盖统计与灾备。
-    if [ "$ids" != "[]" ] && [ "$values" = "{}" ]; then
-        return 1
-    fi
     stats=$(stats_load)
     today=$(get_current_date)
     cutoff=$(add_days_to_date "$today" "-$(stats_retention_days)")

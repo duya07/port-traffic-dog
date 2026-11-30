@@ -196,17 +196,32 @@ nft_render_table() {
 
 # 读取全部监控项当前原始计数：{id:{in,out,quota_used}}；表不存在时输出 {}。
 nft_read_values() {
-    local rt="${1:-}"
+    local rt="${1:-}" backup="${2:-}"
+    [ -n "$backup" ] || backup='{}'
     if [ -z "$rt" ]; then
         rt=$(nft_runtime_json 2>/dev/null) || { echo '{}'; return 0; }
     fi
     [ "$rt" != "null" ] || { echo '{}'; return 0; }
-    jq -c '
+    jq -c --argjson bak "$backup" '
         .counters as $c | .quotas as $q |
         [ $c | keys[] | capture("^ptd_(?<id>m[0-9]+)_(in|out)$")? | .id ] | unique |
-        map({(.): {in: ($c["ptd_\(.)_in"] // 0), out: ($c["ptd_\(.)_out"] // 0),
-                   quota_used: ($q["ptd_\(.)_quota"].used // 0)}}) | add // {}
+        map({(.): {in: ($c["ptd_\(.)_in"] // $bak[.].in // 0), out: ($c["ptd_\(.)_out"] // $bak[.].out // 0),
+                   quota_used: ($q["ptd_\(.)_quota"].used // $bak[.].quota_used // 0)}}) | add // {}
     ' <<< "$rt"
+}
+
+# 灾备与统计只接受完整快照；缺失已启用的配额也不能当成已用 0。
+nft_read_values_checked() {
+    local rt monitors
+    rt=$(nft_runtime_json 2>/dev/null) || return 1
+    monitors=$(jq -c '.monitors' "$CONFIG_FILE") || return 1
+    jq -en --argjson rt "$rt" --argjson ms "$monitors" '
+        $rt != null and all($ms | to_entries[]; .key as $id | .value as $m |
+            ($rt.counters | has("ptd_\($id)_in") and has("ptd_\($id)_out")) and
+            (if $m.quota.enabled == true and $m.quota.monthly_limit != "unlimited"
+             then ($rt.quotas | has("ptd_\($id)_quota")) else true end))
+    ' >/dev/null 2>&1 || return 1
+    nft_read_values "$rt"
 }
 
 # 读取单个监控项原始计数，输出 "in out quota_used"；不存在返回 1。
@@ -274,9 +289,9 @@ nft_desired_json() {
 
 # 整表重建：优先保留内核当前计数，缺失的再从灾备文件补。调用方持有 Dog 锁。
 nft_rebuild_all() {
-    local values backup
-    values=$(nft_read_values)
+    local values backup rt
     backup=$(traffic_backup_values)
+    if rt=$(nft_runtime_json 2>/dev/null); then values=$(nft_read_values "$rt" "$backup") || return 1; else values='{}'; fi
     values=$(jq -cn --argjson cur "$values" --argjson bak "$backup" '$bak + $cur')
     nft_render_table "$values" | nft_apply || return 1
     dog_log_event runtime_restore 0

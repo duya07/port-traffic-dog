@@ -116,22 +116,11 @@ migrate_from_legacy() {
     echo -e "${CYAN}检测到 1.5.x 配置，开始迁移到 2.0（监控项改为稳定 ID，可直接增删端口）...${NC}"
     dog_lock || return 75
     ts=$(date +%Y%m%d-%H%M%S)
-    dir="$BACKUP_DIR/migrate-1.5-$ts"
-    local f backup_rc=0
-    if ! mkdir -p "$dir" || ! chmod 700 "$dir" || ! cp -p "$CONFIG_FILE" "$dir/"; then
-        dog_unlock; dog_error "迁移备份失败，旧配置未改动"; return 1
-    fi
-    for f in "$TRAFFIC_DATA_FILE" "$TRAFFIC_STATS_FILE" "$CONFIG_DIR/reset_history.log"; do
-        if [ -f "$f" ]; then cp -p "$f" "$dir/" || backup_rc=1; fi
-    done
-    if [ -d "$CONFIG_DIR/notifications" ]; then cp -rp "$CONFIG_DIR/notifications" "$dir/" || backup_rc=1; fi
-    if [ "$backup_rc" -ne 0 ]; then
+    mkdir -p "$BACKUP_DIR" || { dog_unlock; return 1; }
+    dir=$(mktemp -d "$BACKUP_DIR/migrate-1.5-$ts.XXXXXX") || { dog_unlock; return 1; }
+    if ! backup_dog_state "$dir"; then
         dog_unlock; dog_error "迁移备份不完整，旧配置未改动"; return 1
     fi
-    crontab -l > "$dir/crontab.txt" 2>/dev/null || true
-    nft list table "$NFT_FAMILY" "$NFT_TABLE" > "$dir/nft-table.nft" 2>/dev/null || true
-    { iface=$(get_default_interface 2>/dev/null) && tc -s class show dev "$iface" && tc filter show dev "$iface" parent 1:0; } \
-        > "$dir/tc-state.txt" 2>/dev/null || true
 
     old_data=$(cat "$TRAFFIC_DATA_FILE" 2>/dev/null || echo '{}')
     old_stats=$(cat "$TRAFFIC_STATS_FILE" 2>/dev/null || echo '{}')
@@ -149,49 +138,47 @@ migrate_from_legacy() {
     fi
     new_values=$(jq -c --argjson m "$idmap" 'with_entries(.key = $m[.key] | .value |= del(.source))' <<< "$values")
 
-    _migrate_rollback() {
-        cp -p "$dir/config.json" "$CONFIG_FILE" 2>/dev/null || true
-        [ -f "$dir/traffic_data.json" ] && cp -p "$dir/traffic_data.json" "$TRAFFIC_DATA_FILE"
-        [ -f "$dir/traffic_stats.json" ] && cp -p "$dir/traffic_stats.json" "$TRAFFIC_STATS_FILE"
-        if [ -s "$dir/nft-table.nft" ]; then
-            { printf 'add table %s\ndelete table %s\n' "$(nft_t)" "$(nft_t)"; cat "$dir/nft-table.nft"; } | nft -f - 2>/dev/null || true
-        fi
-        [ -f "$dir/crontab.txt" ] && crontab "$dir/crontab.txt" 2>/dev/null || true
-    }
-
-    printf '%s\n' "$new_cfg" | atomic_write "$CONFIG_FILE" 600 || { dog_unlock; return 1; }
-    if ! nft_render_table "$new_values" | nft_apply; then
-        _migrate_rollback
-        dog_unlock
-        dog_error "nftables 新规则写入失败，已恢复 1.5.x 状态（备份：$dir）"
-        dog_log_event migrate 1
-        return 1
+    printf '%s\n' "$new_cfg" | atomic_write "$CONFIG_FILE" 600 || rc=1
+    if [ "$rc" -eq 0 ]; then nft_render_table "$new_values" | nft_apply || rc=1; fi
+    if [ "$rc" -eq 0 ]; then traffic_backup_write "$new_values" || rc=1; fi
+    if [ "$rc" -eq 0 ]; then
+        legacy_build_stats "$old_stats" "$idmap" "$old_cfg" | atomic_write "$TRAFFIC_STATS_FILE" 600 || rc=1
     fi
-    traffic_backup_write "$new_values" || rc=1
-    legacy_build_stats "$old_stats" "$idmap" "$old_cfg" | atomic_write "$TRAFFIC_STATS_FILE" 600 || rc=1
-    stats_rebaseline_all || true
-    # 当期已完成的重置记录（防止迁移后对同一到期日重复清零）
-    if [ -f "$CONFIG_DIR/reset_history.log" ]; then
-        local hist="{}" line key due id next
+    if [ "$rc" -eq 0 ]; then stats_rebaseline_all || rc=1; fi
+    # 先写成功才删除旧日志；所有后续失败都恢复同一个完整恢复点。
+    if [ "$rc" -eq 0 ] && [ -f "$CONFIG_DIR/reset_history.log" ]; then
+        local hist="{}" key due id next
         while IFS='|' read -r _ key _ due _; do
             id=$(jq -r --arg k "$key" '.[$k] // empty' <<< "$idmap")
             [ -n "$id" ] && is_valid_date "$due" || continue
             next=$(jq -r --arg id "$id" '.monitors[$id].reset_policy.next_reset_date // ""' <<< "$new_cfg")
             [ "$due" = "$next" ] || continue
-            hist=$(jq -c --arg id "$id" --arg d "$due" '.[$id] = [{due: $d, at: "migrated", in: 0, out: 0}]' <<< "$hist")
+            hist=$(jq -c --arg id "$id" --arg d "$due" '.[$id] = [{due: $d, at: "migrated", in: 0, out: 0}]' <<< "$hist") || { rc=1; break; }
         done < "$CONFIG_DIR/reset_history.log"
-        printf '%s\n' "$hist" | atomic_write "$RESET_HISTORY_FILE" 600 || true
-        rm -f "$CONFIG_DIR/reset_history.log"
+        if [ "$rc" -eq 0 ]; then printf '%s\n' "$hist" | atomic_write "$RESET_HISTORY_FILE" 600 || rc=1; fi
     fi
-    if [ "$legacy_tc" = "true" ]; then
-        legacy_remove_tc_objects "$old_cfg" || rc=1
-        tc_restore_all || { rc=1; dog_error "限速规则迁移未完成，请运行 dog --repair"; }
-    else
-        tc_write_interop || true
+    if [ "$rc" -eq 0 ]; then
+        if [ "$legacy_tc" = "true" ]; then
+            legacy_remove_tc_objects "$old_cfg" && tc_restore_all || rc=1
+        else
+            tc_write_interop || rc=1
+        fi
     fi
-    rm -rf "$CONFIG_DIR/notifications"
+    if [ "$rc" -eq 0 ]; then cron_sync || rc=1; fi
+    if [ "$rc" -eq 0 ]; then
+        rm -f "$CONFIG_DIR/reset_history.log" && rm -rf "$CONFIG_DIR/notifications" || rc=1
+    fi
+    if [ "$rc" -ne 0 ]; then
+        if restore_dog_state "$dir"; then
+            dog_error "迁移失败，已恢复 1.5.x 状态（备份：$dir）"
+        else
+            dog_error "迁移失败且恢复不完整，请保留备份并人工恢复：$dir"
+        fi
+        dog_unlock
+        dog_log_event migrate 1
+        return 1
+    fi
     dog_unlock
-    cron_sync || rc=1
     dog_log_event migrate "$rc"
     echo -e "${GREEN}迁移完成：$(jq '.monitors | length' <<< "$new_cfg") 个监控项，流量计数与配额已按原值保留。备份位于 $dir${NC}"
     jq -r --argjson v "$values" 'to_entries[] | "  \(.value)  ←  端口 \(.key)（计数来源：\($v[.key].source)）"' <<< "$idmap"
