@@ -251,6 +251,51 @@ gid=$(jq -r '.monitors | to_entries[] | select(.value.ports == ["9001","9002"]) 
 [ "$(cfg ".monitors.$sid.expiry_date")" = "2099-03-01" ] && ok "上游 .expiry.expire_date 已保留" || bad "到期日=$(cfg ".monitors.$sid.expiry_date")"
 grep -q '# port-traffic-dog shortcut' /usr/local/bin/dog && ok "上游 dog 包装脚本已替换" || bad "dog 未替换"
 
+# 精确 schema 2 升级矩阵：运行历史 tag 自带更新器，也运行独立迁移脚本。
+# 仍在本脚本的私有 /etc、/usr/local、/var/lib、/run/lock 与 netns 中。
+export PTD_UPGRADE_RELEASE="$DIST"
+cat > "$T/stub/curl" <<'CURL'
+#!/bin/bash
+out=''; url=''
+while [ "$#" -gt 0 ]; do
+    case "$1" in -o) out="$2"; shift ;; https://*) url="$1" ;; esac
+    shift
+done
+[ -n "$out" ] && cp "$PTD_UPGRADE_RELEASE/${url##*/}" "$out"
+CURL
+chmod +x "$T/stub/curl"
+target_version=$(awk -F'"' '/^readonly SCRIPT_VERSION=/ { print $2; exit }' "$ROOT/port-traffic-dog.sh")
+for previous in 2.0.0 2.1.0; do
+    for method in update migrate; do
+        echo "# $previous → $target_version ($method)"
+        nft delete table inet port_traffic_monitor 2>/dev/null || true
+        rm -rf /etc/port-traffic-dog
+        rm -f /etc/systemd/system/port-traffic-dog-ip-guard.service
+        git -C "$ROOT" show "v$previous:port-traffic-dog.sh" > /usr/local/bin/port-traffic-dog.sh || { bad "无法提取 $previous"; continue; }
+        chmod 755 /usr/local/bin/port-traffic-dog.sh
+        bash /usr/local/bin/port-traffic-dog.sh --post-update > "$T/modern.out" 2>&1 || { bad "$previous 初始化失败"; continue; }
+        bash /usr/local/bin/port-traffic-dog.sh add 8443 --yes >> "$T/modern.out" 2>&1 || { bad "$previous 添加失败"; continue; }
+        jq '.monitors.m1.remark="合成节点\"A" | .monitors.m1.expiry_date="2099-12-31"' /etc/port-traffic-dog/config.json > "$T/modern.json"
+        if [ "$previous" = 2.1.0 ]; then jq '.monitors.m1.notify=false' "$T/modern.json" > /etc/port-traffic-dog/config.json; else cp "$T/modern.json" /etc/port-traffic-dog/config.json; fi
+        printf '{"schema":2,"monitors":{"m1":{"last":null,"daily":{"2026-11-29":{"in":123,"out":45}}}}}\n' > /etc/port-traffic-dog/traffic_stats.json
+        send_udp 8443 172 3
+        before_in=$(nft_bytes ptd_m1_in)
+        before_cfg=$(jq -Sc . /etc/port-traffic-dog/config.json)
+        if [ "$method" = update ]; then
+            bash /usr/local/bin/port-traffic-dog.sh --update --force > "$T/modern.out" 2>&1
+        else
+            "${MIGRATE[@]}" --yes > "$T/modern.out" 2>&1
+        fi
+        rc=$?
+        [ "$rc" -eq 0 ] && [ "$(installed_version)" = "$target_version" ] && ok "$previous $method 升级到 $target_version" || bad "$previous $method 升级失败 rc=$rc"
+        [ "$(jq -Sc . /etc/port-traffic-dog/config.json)" = "$before_cfg" ] && ok "$previous $method 配置/notify 原样保留" || bad "$previous $method 配置改变"
+        [ "$(nft_bytes ptd_m1_in)" = "$before_in" ] && ok "$previous $method 计数无损" || bad "$previous $method 计数改变"
+        jq -e '.monitors.m1.daily["2026-11-29"] == {in:123,out:45}' /etc/port-traffic-dog/traffic_stats.json >/dev/null && ok "$previous $method 历史统计保留" || bad "$previous $method 历史统计改变"
+        [ "$(grep -c -- '--tick' "$T/crontab")" -eq 1 ] && grep -q backup.sh "$T/crontab" && ok "$previous $method cron 唯一且用户行保留" || bad "$previous $method cron 改变"
+        bash /usr/local/bin/port-traffic-dog.sh --post-update > "$T/modern.out" 2>&1 && [ "$(nft_bytes ptd_m1_in)" = "$before_in" ] && ok "$previous $method post-update 重复执行无损" || bad "$previous $method post-update 失败"
+    done
+done
+
 echo
 echo "通过 $PASS，失败 $FAIL"
 [ "$FAIL" -eq 0 ]
