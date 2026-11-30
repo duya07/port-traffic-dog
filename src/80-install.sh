@@ -10,12 +10,16 @@ release_asset_url() {
 
 # 下载到文件：先直连，失败再走镜像（PORT_TRAFFIC_DOG_MIRROR，默认 gh-proxy）。
 download_url() {
-    local url="$1" out="$2" mirror="${PORT_TRAFFIC_DOG_MIRROR:-https://v6.gh-proxy.org}" src
+    local url="$1" out="$2" mirror="${PORT_TRAFFIC_DOG_MIRROR:-https://v6.gh-proxy.org}" src stage
+    [ ! -d "$out" ] || return 1
+    stage=$(mktemp "$(dirname "$out")/.download.XXXXXX") || return 1
     for src in "$url" "${mirror%/}/$url"; do
-        if curl -fsSL --connect-timeout "$SHORT_CONNECT_TIMEOUT" --max-time 120 "$src" -o "$out" 2>/dev/null && [ -s "$out" ]; then
-            return 0
+        if curl -fsSL --connect-timeout "$SHORT_CONNECT_TIMEOUT" --max-time 120 "$src" -o "$stage" 2>/dev/null && [ -s "$stage" ]; then
+            if mv -f "$stage" "$out"; then return 0; fi
+            break
         fi
     done
+    rm -f "$stage"
     return 1
 }
 
@@ -112,10 +116,16 @@ update_dog() {
         release_download_verified port-ip-guard.sh "$tmp/port-ip-guard.sh" "$sums" || { rm -rf "$tmp"; return 1; }
     fi
     backup="$BACKUP_DIR/update-$(date +%Y%m%d-%H%M%S)"
-    mkdir -p "$backup" && chmod 700 "$backup"
-    cp -p "$INSTALLED_SCRIPT_PATH" "$backup/" 2>/dev/null || true
-    cp -p "$CONFIG_FILE" "$TRAFFIC_DATA_FILE" "$TRAFFIC_STATS_FILE" "$backup/" 2>/dev/null || true
-    cp -p "$IP_GUARD_SCRIPT_PATH" "$backup/" 2>/dev/null || true
+    if ! mkdir -p "$backup" || ! chmod 700 "$backup"; then
+        rm -rf "$tmp"; dog_error "无法创建更新备份目录，已停止更新"; return 1
+    fi
+    local f backup_rc=0
+    for f in "$INSTALLED_SCRIPT_PATH" "$CONFIG_FILE" "$TRAFFIC_DATA_FILE" "$TRAFFIC_STATS_FILE" "$IP_GUARD_SCRIPT_PATH"; do
+        if [ -f "$f" ]; then cp -p "$f" "$backup/" || backup_rc=1; fi
+    done
+    if [ "$backup_rc" -ne 0 ]; then
+        rm -rf "$tmp"; dog_error "更新备份不完整，已停止更新，原文件未改动"; return 1
+    fi
     crontab -l > "$backup/crontab.txt" 2>/dev/null || true
     atomic_write "$INSTALLED_SCRIPT_PATH" 755 < "$new" || { rm -rf "$tmp"; return 1; }
     if [ "$guard_installed" = "true" ]; then

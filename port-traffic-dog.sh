@@ -1733,8 +1733,10 @@ nft_render_table() {
 
 # 读取全部监控项当前原始计数：{id:{in,out,quota_used}}；表不存在时输出 {}。
 nft_read_values() {
-    local rt
-    rt=$(nft_runtime_json 2>/dev/null) || { echo '{}'; return 0; }
+    local rt="${1:-}"
+    if [ -z "$rt" ]; then
+        rt=$(nft_runtime_json 2>/dev/null) || { echo '{}'; return 0; }
+    fi
     [ "$rt" != "null" ] || { echo '{}'; return 0; }
     jq -c '
         .counters as $c | .quotas as $q |
@@ -1936,8 +1938,16 @@ traffic_backup_write() {
 }
 
 traffic_backup_save() {
-    nft_table_exists || return 1
-    traffic_backup_write "$(nft_read_values)"
+    local rt ids values
+    # 一次快照同时验证和转换；读取失败或任一方向计数缺失时保留旧灾备。
+    rt=$(nft_runtime_json 2>/dev/null) || return 1
+    ids=$(jq -c '.monitors | keys' "$CONFIG_FILE") || return 1
+    jq -en --argjson rt "$rt" --argjson ids "$ids" '
+        $rt != null and all($ids[]; . as $id |
+            ($rt.counters | has("ptd_\($id)_in") and has("ptd_\($id)_out")))
+    ' >/dev/null 2>&1 || return 1
+    values=$(nft_read_values "$rt") || return 1
+    traffic_backup_write "$values"
 }
 
 traffic_backup_drop_monitor() {
@@ -2844,7 +2854,7 @@ legacy_build_config() {
                       next_monitor_id: (($keys | length) + 1),
                       data_retention_days: ($o.global.data_retention_days // 400) },
             monitors: ([$keys[] as $k | $o.ports[$k] as $p |
-                (($p.quota.enabled // true) and (($p.quota.monthly_limit // "unlimited") != "unlimited")) as $q |
+                (($p.quota.enabled != false) and (($p.quota.monthly_limit // "unlimited") != "unlimited")) as $q |
                 ($p.quota.reset_policy // (if ($p.quota.reset_day // null) != null then {type: "monthly", day: $p.quota.reset_day} else {type: "none"} end)) as $rp |
                 { ($idmap[$k]): {
                     ports: ($k | split(",")),
@@ -4688,6 +4698,7 @@ telegram_send() {
             chat="$migrated"
             config_update '.notifications.telegram.chat_id = $c' --arg c "$migrated" || true
             log_notification "Telegram 群已升级为超级群，chat_id 已更新为 $migrated"
+            attempt=$((attempt + 1))
             continue
         fi
         log_notification "Telegram 发送失败（curl=$rc，$masked）：$(tr '\n' ' ' <<< "$resp" | cut -c1-200)"
@@ -4755,6 +4766,10 @@ send_status_report() {
         wecom) wecom_send "$report" || send_rc=1 ;;
     esac
     if [ "$rc" -ne 0 ]; then
+        if [ "$send_rc" -ne 0 ]; then
+            log_notification "$channel 状态报告读数失败，告警发送失败"
+            return 1
+        fi
         log_notification "$channel 状态报告读数失败，已发送告警：$(head -n 2 <<< "$report" | tail -n 1)"
         return 2
     fi
@@ -5252,12 +5267,16 @@ release_asset_url() {
 
 # 下载到文件：先直连，失败再走镜像（PORT_TRAFFIC_DOG_MIRROR，默认 gh-proxy）。
 download_url() {
-    local url="$1" out="$2" mirror="${PORT_TRAFFIC_DOG_MIRROR:-https://v6.gh-proxy.org}" src
+    local url="$1" out="$2" mirror="${PORT_TRAFFIC_DOG_MIRROR:-https://v6.gh-proxy.org}" src stage
+    [ ! -d "$out" ] || return 1
+    stage=$(mktemp "$(dirname "$out")/.download.XXXXXX") || return 1
     for src in "$url" "${mirror%/}/$url"; do
-        if curl -fsSL --connect-timeout "$SHORT_CONNECT_TIMEOUT" --max-time 120 "$src" -o "$out" 2>/dev/null && [ -s "$out" ]; then
-            return 0
+        if curl -fsSL --connect-timeout "$SHORT_CONNECT_TIMEOUT" --max-time 120 "$src" -o "$stage" 2>/dev/null && [ -s "$stage" ]; then
+            if mv -f "$stage" "$out"; then return 0; fi
+            break
         fi
     done
+    rm -f "$stage"
     return 1
 }
 
@@ -5354,10 +5373,16 @@ update_dog() {
         release_download_verified port-ip-guard.sh "$tmp/port-ip-guard.sh" "$sums" || { rm -rf "$tmp"; return 1; }
     fi
     backup="$BACKUP_DIR/update-$(date +%Y%m%d-%H%M%S)"
-    mkdir -p "$backup" && chmod 700 "$backup"
-    cp -p "$INSTALLED_SCRIPT_PATH" "$backup/" 2>/dev/null || true
-    cp -p "$CONFIG_FILE" "$TRAFFIC_DATA_FILE" "$TRAFFIC_STATS_FILE" "$backup/" 2>/dev/null || true
-    cp -p "$IP_GUARD_SCRIPT_PATH" "$backup/" 2>/dev/null || true
+    if ! mkdir -p "$backup" || ! chmod 700 "$backup"; then
+        rm -rf "$tmp"; dog_error "无法创建更新备份目录，已停止更新"; return 1
+    fi
+    local f backup_rc=0
+    for f in "$INSTALLED_SCRIPT_PATH" "$CONFIG_FILE" "$TRAFFIC_DATA_FILE" "$TRAFFIC_STATS_FILE" "$IP_GUARD_SCRIPT_PATH"; do
+        if [ -f "$f" ]; then cp -p "$f" "$backup/" || backup_rc=1; fi
+    done
+    if [ "$backup_rc" -ne 0 ]; then
+        rm -rf "$tmp"; dog_error "更新备份不完整，已停止更新，原文件未改动"; return 1
+    fi
     crontab -l > "$backup/crontab.txt" 2>/dev/null || true
     atomic_write "$INSTALLED_SCRIPT_PATH" 755 < "$new" || { rm -rf "$tmp"; return 1; }
     if [ "$guard_installed" = "true" ]; then
@@ -6218,6 +6243,7 @@ parse_reset_spec() {
             n="${rest%%[@:]*}"; a="$today"; d=""
             if [[ "$rest" == *@* ]]; then a="${rest#*@}"; a="${a%%:*}"; fi
             [[ "$rest" =~ :([0-9]+)$ ]] && d="${BASH_REMATCH[1]}"
+            is_valid_date "$a" || return 1
             [ -n "$d" ] || d=$((10#${a:8:2}))
             [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -ge 1 ] && is_valid_date "$a" && validate_day_1_31 "$d" &&
                 jq -cn --argjson e "$n" --arg a "$a" --argjson d "$d" '{type:"interval_months",every:$e,anchor_date:$a,day:$d}' ;;

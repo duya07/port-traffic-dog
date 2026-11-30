@@ -196,8 +196,10 @@ nft_render_table() {
 
 # 读取全部监控项当前原始计数：{id:{in,out,quota_used}}；表不存在时输出 {}。
 nft_read_values() {
-    local rt
-    rt=$(nft_runtime_json 2>/dev/null) || { echo '{}'; return 0; }
+    local rt="${1:-}"
+    if [ -z "$rt" ]; then
+        rt=$(nft_runtime_json 2>/dev/null) || { echo '{}'; return 0; }
+    fi
     [ "$rt" != "null" ] || { echo '{}'; return 0; }
     jq -c '
         .counters as $c | .quotas as $q |

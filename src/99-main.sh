@@ -42,6 +42,7 @@ parse_reset_spec() {
             n="${rest%%[@:]*}"; a="$today"; d=""
             if [[ "$rest" == *@* ]]; then a="${rest#*@}"; a="${a%%:*}"; fi
             [[ "$rest" =~ :([0-9]+)$ ]] && d="${BASH_REMATCH[1]}"
+            is_valid_date "$a" || return 1
             [ -n "$d" ] || d=$((10#${a:8:2}))
             [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -ge 1 ] && is_valid_date "$a" && validate_day_1_31 "$d" &&
                 jq -cn --argjson e "$n" --arg a "$a" --argjson d "$d" '{type:"interval_months",every:$e,anchor_date:$a,day:$d}' ;;

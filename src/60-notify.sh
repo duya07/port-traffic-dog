@@ -134,6 +134,7 @@ telegram_send() {
             chat="$migrated"
             config_update '.notifications.telegram.chat_id = $c' --arg c "$migrated" || true
             log_notification "Telegram 群已升级为超级群，chat_id 已更新为 $migrated"
+            attempt=$((attempt + 1))
             continue
         fi
         log_notification "Telegram 发送失败（curl=$rc，$masked）：$(tr '\n' ' ' <<< "$resp" | cut -c1-200)"
@@ -201,6 +202,10 @@ send_status_report() {
         wecom) wecom_send "$report" || send_rc=1 ;;
     esac
     if [ "$rc" -ne 0 ]; then
+        if [ "$send_rc" -ne 0 ]; then
+            log_notification "$channel 状态报告读数失败，告警发送失败"
+            return 1
+        fi
         log_notification "$channel 状态报告读数失败，已发送告警：$(head -n 2 <<< "$report" | tail -n 1)"
         return 2
     fi

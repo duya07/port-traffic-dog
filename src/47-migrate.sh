@@ -65,7 +65,7 @@ legacy_build_config() {
                       next_monitor_id: (($keys | length) + 1),
                       data_retention_days: ($o.global.data_retention_days // 400) },
             monitors: ([$keys[] as $k | $o.ports[$k] as $p |
-                (($p.quota.enabled // true) and (($p.quota.monthly_limit // "unlimited") != "unlimited")) as $q |
+                (($p.quota.enabled != false) and (($p.quota.monthly_limit // "unlimited") != "unlimited")) as $q |
                 ($p.quota.reset_policy // (if ($p.quota.reset_day // null) != null then {type: "monthly", day: $p.quota.reset_day} else {type: "none"} end)) as $rp |
                 { ($idmap[$k]): {
                     ports: ($k | split(",")),
