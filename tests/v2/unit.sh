@@ -312,6 +312,8 @@ bash "$ROOT/tests/v2/audit-2.2.sh"
 eq "2.2 审查回归" "$?" 0
 bash "$ROOT/tests/v2/review-2.2.sh"
 eq "2.2 复核回归" "$?" 0
+bash "$ROOT/tests/v2/features-2.2.sh"
+eq "2.2 新功能回归" "$?" 0
 
 echo "通过 $PASS，失败 $FAIL"
 [ "$FAIL" -eq 0 ]

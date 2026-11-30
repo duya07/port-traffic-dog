@@ -161,6 +161,13 @@ monitor_set_reset_policy() {
         next=$(monitor_compute_next_reset "$id" "$from") || return 1
         config_update '.monitors[$id].reset_policy.next_reset_date = $n' --arg id "$id" --arg n "$next" || return 1
     fi
+    # 菜单与 CLI 共用此入口：仅提示，月份裁剪仍由原日期算法处理。
+    case "$(reset_policy_type "$id")" in
+        monthly|interval_months|yearly)
+            local day
+            day=$(jq -r '.day // ((.anchor_date // "2000-01-01")[8:10] | tonumber)' <<< "$policy") || return 1
+            if [ "$day" -ge 29 ]; then printf '%s\n' '小月没有这一天，会在当月最后一天结算' >&2; fi ;;
+    esac
 }
 
 # 重置完成后推进日期：一次性策略改为 none。
