@@ -20,6 +20,7 @@ export PORT_TRAFFIC_DOG_SHORTCUT_PATH="$T/bin/dog"
 # 安装路径同样指向临时目录：否则自检/定时任务会优先使用宿主 /usr/local/bin 里已装的版本（测试不封闭）。
 export PORT_TRAFFIC_DOG_INSTALL_PATH="$T/bin/port-traffic-dog.sh"
 export TRAFFIC_TOOLS_TC_LOCK_FILE="$T/tc.lock"
+export TRAFFIC_TOOLS_CRONTAB_LOCK_FILE="$T/shared-crontab.lock"
 export TRAFFICCOP_TC_STATE_FILE="$T/ntc.state"
 export TRAFFICCOP_CONFIG_FILE="$T/ntc.conf"
 export TRAFFIC_TOOLS_TC_RECOVERY_RUNNER="$T/runner.sh"

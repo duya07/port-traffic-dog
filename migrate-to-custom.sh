@@ -46,7 +46,7 @@ confirm() {
 }
 
 [ "$(id -u)" -eq 0 ] || die "请以 root 运行"
-for cmd in bash jq nft sha256sum crontab; do
+for cmd in bash jq nft sha256sum crontab flock; do
     command -v "$cmd" >/dev/null 2>&1 || die "缺少命令 $cmd（Alpine 可先运行 alpine-port-traffic-dog-preinstall.sh）"
 done
 [ -n "$FROM_DIR" ] || command -v curl >/dev/null 2>&1 || die "缺少 curl"
@@ -77,6 +77,27 @@ guard_restart() {
     return 1
 }
 
+# 调用时已持有更新锁 fd6；共享锁 fd5 只覆盖 cron 读改写。
+restore_crontab() (
+    local lock="${TRAFFIC_TOOLS_CRONTAB_LOCK_FILE:-/run/lock/traffic-tools-crontab.lock}" current desired="" next rc=0
+    mkdir -p "$(dirname "$lock")" || return 1
+    exec 5> "$lock" || return 1
+    flock -w 30 5 || return 1
+    current=$(crontab -l 2>&1) || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        grep -qi 'no crontab' <<< "$current" || return 1
+        current=""
+    fi
+    if [ "$had_crontab" = true ]; then
+        desired=$(awk '/# port-traffic-dog/ || /端口流量狗/ || /port-traffic-dog\.sh[[:space:]]+--/ || /\/usr\/local\/bin\/dog[[:space:]]+--/' "$BACKUP_DIR/root.crontab") || return 1
+    fi
+    next=$(awk '!(/# port-traffic-dog/ || /端口流量狗/ || /port-traffic-dog\.sh[[:space:]]+--/ || /\/usr\/local\/bin\/dog[[:space:]]+--/)' <<< "$current") || return 1
+    if [ -n "$desired" ]; then
+        if [ -n "$next" ]; then next=$(printf '%s\n%s' "$next" "$desired"); else next="$desired"; fi
+    fi
+    printf '%s\n' "$next" | crontab -
+)
+
 rollback() {
     set +e
     echo
@@ -87,7 +108,7 @@ rollback() {
     if [ "$had_dog" = true ]; then cp -p "$BACKUP_DIR/dog" "$DOG_PATH"; else rm -f "$DOG_PATH"; fi
     rm -rf "$CONFIG_DIR"
     [ "$had_config" = true ] && cp -a "$BACKUP_DIR/config" "$CONFIG_DIR"
-    if [ "$had_crontab" = true ]; then crontab "$BACKUP_DIR/root.crontab"; else crontab -r 2>/dev/null; fi
+    restore_crontab || echo "警告：Dog 定时任务未能恢复，请手动检查" >&2
     nft delete table "${NFT_TABLE[@]}" >/dev/null 2>&1
     [ "$had_nft" = true ] && nft -f "$BACKUP_DIR/nft-table.nft"
     [ "$guard_state" = active ] && { guard_restart || echo "警告：IP Guard 服务未能恢复运行，请手动检查" >&2; }
@@ -157,6 +178,12 @@ if [ -f "$CONFIG_DIR/config.json" ]; then
 fi
 guard_state=$(guard_service_state) || die "无法确认 IP Guard 服务状态，已停止"
 confirm "将安装 Dog $new_version 并迁移现有配置，继续？" || die "已取消，未做任何改动"
+
+# 与主脚本更新互斥；不持有 Dog 状态锁，后续 --post-update 可自行获取。
+update_lock="${PORT_TRAFFIC_DOG_LOCK_FILE:-/run/lock/port-traffic-dog.lock}.update"
+mkdir -p "$(dirname "$update_lock")" || die "无法创建更新锁目录"
+exec 6> "$update_lock" || die "无法打开更新锁"
+flock -w 30 6 || die "另一个更新或迁移进程正在运行"
 
 echo "[3/5] 备份到 $BACKUP_DIR ..."
 mkdir -p "$BACKUP_DIR"; chmod 700 "$BACKUP_DIR"

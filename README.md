@@ -119,6 +119,7 @@ dog edit m1 --notify off              不出现在状态推送中（默认 on；
 
 - 出向：nft 给命中端口的包打 fw mark（`0x50000000 | minor<<12`，只占高 20 位，保留低 12 位给其他程序），`tc` fw 过滤器送进该监控项的 HTB 类（`1:4001` 起）。入向：通过 `ifb0` 重定向，每个端口 8 条 flower 过滤器。增删端口时出向随 nft map 自动生效，入向过滤器同步重建。
 - 与 [TrafficCop Lite](https://github.com/duya07/trafficcop-lite)（NTC）共用统一 HTB：NTC 管 `1:1` 整机上限和 `1:30` 默认类，Dog 管端口子类；改同一张网卡的 TC 时共用 `/run/lock/traffic-tools-tc.lock`。Dog 在锁内把限速类写进 `/etc/port-traffic-dog/tc-interop.json`（`traffic-tools-dog-classes-v1`）供 NTC 核对。
+- Dog 2.2 与 NTC 2.1 读改写 root crontab 时共用 `/run/lock/traffic-tools-crontab.lock`，等待最多 30 秒；先持有各自的锁，再获取共享锁，只在锁内读取、合并并写回 crontab。更新或迁移失败时只恢复 Dog 自己的任务，保留其他工具新增的行。测试可用 `TRAFFIC_TOOLS_CRONTAB_LOCK_FILE` 覆写路径。混用旧版本时，旧版仍按原方式写入，不能获得这层互斥保护。
 - **Dog 2.0 设置限速需要 NTC 1.2.0+**；检测到旧版 NTC 会拒绝并提示先升级。
 - 外部程序改了 root qdisc 时，普通操作和开机恢复都拒绝覆盖，需在菜单 11 确认后重建。**不要与上游原版 TrafficCop 的 TC 模式同时运行**：它在流量正常时每分钟删除网卡 root qdisc。
 - 可选的 `traffic-tools-tc-recovery.service`（Dog/NTC 共用，默认不启用）在开机网络就绪后恢复一次。

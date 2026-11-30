@@ -88,6 +88,7 @@ def new_state(temp, name):
     (state / 'machine_traffic.json').write_text(json.dumps(MACHINE))
     (state / 'values.json').write_text(json.dumps(VALUES))
     env = dict(os.environ, PORT_TRAFFIC_DOG_CONFIG_DIR=str(state), PORT_TRAFFIC_DOG_LOCK_FILE=str(state / 'lock'),
+               TRAFFIC_TOOLS_CRONTAB_LOCK_FILE=str(state / 'shared-crontab.lock'),
                PTD_TEST_VALUES=str(state / 'values.json'))
     return state, env
 

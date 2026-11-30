@@ -5,6 +5,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 export PORT_TRAFFIC_DOG_CONFIG_DIR="$T/etc" PORT_TRAFFIC_DOG_LOCK_FILE="$T/lock" NO_COLOR=1
+export TRAFFIC_TOOLS_CRONTAB_LOCK_FILE="$T/shared-crontab.lock"
 mkdir -p "$T/etc" "$T/stub"
 # shellcheck disable=SC1090
 source <(sed '$d' "$ROOT/port-traffic-dog.sh")

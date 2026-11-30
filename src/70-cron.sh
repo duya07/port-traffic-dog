@@ -20,13 +20,38 @@ read_root_crontab() {
 
 # 过滤掉 Dog 自己的行（新旧格式）。
 filter_dog_cron_lines() {
-    awk '
-        /# port-traffic-dog/ { next }
-        /端口流量狗/ { next }
-        /port-traffic-dog\.sh[[:space:]]+--/ { next }
-        /\/usr\/local\/bin\/dog[[:space:]]+--/ { next }
-        { print }
+    awk -v owned="${1:-false}" '
+        {
+            dog = /# port-traffic-dog/ || /端口流量狗/ ||
+                  /port-traffic-dog\.sh[[:space:]]+--/ || /\/usr\/local\/bin\/dog[[:space:]]+--/
+            if ((owned == "true" && dog) || (owned != "true" && !dog)) print
+        }
     '
+}
+
+# 调用方先持有自己的锁。子 shell 退出先关闭共享 fd；锁内只读改写 cron。
+with_crontab_lock() (
+    mkdir -p "$(dirname "$CRONTAB_SHARED_LOCK_FILE")" || return 1
+    exec 5> "$CRONTAB_SHARED_LOCK_FILE" || return 1
+    flock -w 30 5 || return 1
+    "$@"
+)
+
+cron_update_locked() {
+    local desired="$1" current next
+    current=$(read_root_crontab) || return 1
+    next=$(printf '%s\n' "$current" | filter_dog_cron_lines) || return 1
+    if [ -n "$desired" ]; then
+        if [ -n "$next" ]; then next=$(printf '%s\n%s' "$next" "$desired"); else next="$desired"; fi
+    fi
+    if [ "$next" != "$current" ]; then printf '%s\n' "$next" | crontab - || return 1; fi
+}
+
+# 恢复只替换 Dog 行，保留备份之后 NTC / 用户新增的任务。
+cron_restore_from_backup() {
+    local desired
+    desired=$(filter_dog_cron_lines true < "$1") || return 1
+    with_crontab_lock cron_update_locked "$desired"
 }
 
 desired_dog_cron_lines() {
@@ -44,29 +69,27 @@ desired_dog_cron_lines() {
 
 cron_sync() {
     command -v crontab >/dev/null 2>&1 || { dog_error "未找到 crontab 命令，定时任务无法配置"; return 1; }
-    local current desired next rc=0
+    local desired rc=0
     dog_lock || return 75
-    if ! current=$(read_root_crontab); then
-        dog_unlock; return 1
-    fi
-    desired=$(desired_dog_cron_lines)
-    next=$(printf '%s\n' "$current" | filter_dog_cron_lines)
-    if [ -n "$desired" ]; then
-        if [ -n "$next" ]; then next=$(printf '%s\n%s' "$next" "$desired"); else next="$desired"; fi
-    fi
-    if [ "$next" != "$current" ]; then
-        printf '%s\n' "$next" | crontab - || rc=1
-    fi
+    desired=$(desired_dog_cron_lines) || { dog_unlock; return 1; }
+    with_crontab_lock cron_update_locked "$desired" || rc=1
     dog_unlock
-    [ -n "$desired" ] && { ensure_cron_service_running || dog_error "cron 服务未运行，定时任务不会执行"; }
+    if [ "$rc" -ne 0 ]; then
+        dog_error "定时任务未能更新：共享锁不可用或 crontab 读写失败"
+    elif [ -n "$desired" ]; then
+        ensure_cron_service_running || dog_error "cron 服务未运行，定时任务不会执行"
+    fi
     return "$rc"
 }
 
 cron_remove_all() {
     command -v crontab >/dev/null 2>&1 || return 0
-    local current
-    current=$(read_root_crontab) || return 1
-    printf '%s\n' "$current" | filter_dog_cron_lines | crontab -
+    local rc=0
+    dog_lock || return 75
+    with_crontab_lock cron_update_locked "" || rc=1
+    dog_unlock
+    [ "$rc" -eq 0 ] || dog_error "定时任务未能更新：共享锁不可用或 crontab 读写失败"
+    return "$rc"
 }
 
 # 自检：Dog 定时任务是否与期望一致。

@@ -39,6 +39,6 @@ restore_dog_state() {
     elif nft_table_exists; then
         nft delete table "$NFT_FAMILY" "$NFT_TABLE" || rc=1
     fi
-    if [ -f "$dir/crontab.txt" ]; then crontab "$dir/crontab.txt" 2>/dev/null || rc=1; fi
+    if [ -f "$dir/crontab.txt" ]; then cron_restore_from_backup "$dir/crontab.txt" || rc=1; fi
     return "$rc"
 }

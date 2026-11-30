@@ -67,6 +67,7 @@ if [ -n "${PTD_TEST_DEPS_ROOT:-}" ]; then
     export LD_LIBRARY_PATH="$PTD_TEST_DEPS_ROOT/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 fi
 export NO_COLOR=1 TERM=dumb
+export TRAFFIC_TOOLS_CRONTAB_LOCK_FILE="$T/shared-crontab.lock"
 export TRAFFICCOP_TC_STATE_FILE="$T/ntc.state" TRAFFICCOP_CONFIG_FILE="$T/ntc.conf"
 export TRAFFIC_TOOLS_TC_RECOVERY_RUNNER="$T/runner.sh" TRAFFIC_TOOLS_TC_RECOVERY_UNIT_FILE="$T/runner.service"
 
@@ -210,6 +211,27 @@ bash "$ROOT/migrate-to-custom.sh" --from-dir "$T/dist-fail" --yes > "$T/m-fail.o
 [ "$(installed_version)" = "1.5.23" ] && [ "$(cfg '.schema // "none"')" = "none" ] && ok "脚本与配置已回滚" || bad "回滚后：$(installed_version) $(cfg '.schema')"
 [ "$(nft_bytes port_g7031_7032_in)" = "$old_in" ] && ok "旧 nft 表已恢复" || bad "回滚后计数=$(nft_bytes port_g7031_7032_in)"
 [ "$(cat "$T/crontab")" = "$cron_before" ] && [ "$( { sha256sum < /usr/local/bin/dog; } 2>/dev/null || echo none)" = "$dog_before" ] && ok "定时任务与快捷命令已恢复" || bad "定时任务/快捷命令未恢复"
+
+echo "# migrate-to-custom.sh：失败回滚保留对端新加定时任务"
+setup_legacy
+cp -a "$DIST" "$T/dist-fail-cron"
+python3 - "$T/dist-fail-cron/port-traffic-dog.sh" <<'PY'
+from pathlib import Path
+import sys
+p=Path(sys.argv[1]); text=p.read_text()
+old='        --post-update|--finalize-update) post_update ;;'
+new='''        --post-update|--finalize-update)
+            local saved_cron
+            saved_cron=$(crontab -l)
+            printf '%s\\n%s\\n' "$saved_cron" '* * * * * /etc/trafficcop-lite/trafficcop-lite-monitor.sh --check' | crontab -
+            return 9 ;;'''
+assert old in text
+p.write_text(text.replace(old,new))
+PY
+(cd "$T/dist-fail-cron" && sha256sum port-traffic-dog.sh port-ip-guard.sh > SHA256SUMS)
+bash "$ROOT/migrate-to-custom.sh" --from-dir "$T/dist-fail-cron" --yes > "$T/m-fail-cron.out" 2>&1 && bad "并发场景失败未报告" || ok "并发场景失败正常报告"
+grep -F '/etc/trafficcop-lite/trafficcop-lite-monitor.sh --check' "$T/crontab" >/dev/null &&
+    [ "$(installed_version)" = "1.5.23" ] && ok "独立迁移回滚保留 NTC 新行并恢复旧脚本" || bad "独立迁移回滚丢失 NTC 行"
 
 echo "# migrate-to-custom.sh：上游 1.4.x 格式"
 nft delete table inet port_traffic_monitor 2>/dev/null || true

@@ -17,6 +17,7 @@ trap 'rm -rf "$T"' EXIT
 export PORT_TRAFFIC_DOG_CONFIG_DIR="$T/config" PORT_TRAFFIC_DOG_LOCK_FILE="$T/dog.lock"
 export PORT_TRAFFIC_DOG_INSTALL_PATH="$T/install/port-traffic-dog.sh" PORT_TRAFFIC_DOG_SHORTCUT_PATH="$T/bin/dog"
 export PORT_TRAFFIC_DOG_IP_GUARD_PATH="$T/port-ip-guard.sh" PORT_TRAFFIC_DOG_LOG_FILE="$T/log/traffic.log"
+export TRAFFIC_TOOLS_CRONTAB_LOCK_FILE="$T/shared-crontab.lock"
 export NO_COLOR=1
 source <(sed '$d' "$ROOT/port-traffic-dog.sh")
 mkdir -p "$CONFIG_DIR" "$T/install" "$T/bin"

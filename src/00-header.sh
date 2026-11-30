@@ -47,6 +47,8 @@ readonly IP_GUARD_SYSTEMCTL="${PORT_TRAFFIC_DOG_IP_GUARD_SYSTEMCTL:-systemctl}"
 # Dog 自身状态（配置、统计、nft 对象、cron）只用一把可重入锁，避免多把锁的顺序问题。
 readonly DOG_LOCK_FILE="${PORT_TRAFFIC_DOG_LOCK_FILE:-/run/lock/port-traffic-dog.lock}"
 readonly DOG_LOCK_WAIT="${PORT_TRAFFIC_DOG_LOCK_WAIT:-30}"
+# 与 NTC 共同保护 root crontab 读改写；必须在 Dog 自身锁之后获取。
+readonly CRONTAB_SHARED_LOCK_FILE="${TRAFFIC_TOOLS_CRONTAB_LOCK_FILE:-/run/lock/traffic-tools-crontab.lock}"
 
 # nftables：表名沿用 1.5.x，便于升级与外部工具识别。
 readonly NFT_FAMILY="inet"

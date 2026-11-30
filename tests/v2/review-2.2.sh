@@ -17,6 +17,7 @@ export T PORT_TRAFFIC_DOG_CONFIG_DIR="$T/config" PORT_TRAFFIC_DOG_LOCK_FILE="$T/
 export PORT_TRAFFIC_DOG_INSTALL_PATH="$T/install/port-traffic-dog.sh" PORT_TRAFFIC_DOG_SHORTCUT_PATH="$T/bin/dog"
 export TRAFFIC_TOOLS_TC_LOCK_FILE="$T/tc.lock" TRAFFICCOP_TC_STATE_FILE="$T/ntc-state" TRAFFICCOP_CONFIG_FILE="$T/ntc-config" TRAFFICCOP_MONITOR_SCRIPT="$T/ntc-monitor"
 export TRAFFIC_TOOLS_TC_RECOVERY_RUNNER="$T/runner" TRAFFIC_TOOLS_TC_RECOVERY_UNIT_FILE="$T/runner.service" NO_COLOR=1
+export TRAFFIC_TOOLS_CRONTAB_LOCK_FILE="$T/shared-crontab.lock"
 source <(sed '$d' "$ROOT/port-traffic-dog.sh")
 mkdir -p "$CONFIG_DIR/notifications" "$T/install" "$T/bin"
 printf '%s\n' '{"global":{},"ports":{"8443":{"billing_mode":"double","quota":{"enabled":false,"monthly_limit":"unlimited"}}}}' > "$CONFIG_FILE"
