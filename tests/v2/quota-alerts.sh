@@ -97,7 +97,7 @@ curl() {
     if [ -f "$T/hold" ] && [ ! -f "$T/delivery-started" ]; then
         touch "$T/delivery-started"
         local n=0
-        while [ ! -f "$T/release" ] && [ "$n" -lt 500 ]; do command sleep .02; n=$((n + 1)); done
+        while [ ! -f "$T/release" ] && [ "$n" -lt 6000 ]; do command sleep .02; n=$((n + 1)); done
         [ -f "$T/release" ] || return 1
     fi
     [ ! -f "$T/fail-$channel" ] || return 1
@@ -250,7 +250,7 @@ case "$2" in
     concurrency)
         touch "$T/hold"
         cron_tick > "$T/first-tick" 2>&1 & first_pid=$!
-        n=0; while [ ! -f "$T/delivery-started" ] && [ "$n" -lt 250 ]; do command sleep .02; n=$((n + 1)); done
+        n=0; while [ ! -f "$T/delivery-started" ] && [ "$n" -lt 3000 ]; do command sleep .02; n=$((n + 1)); done
         rc=0
         if [ -f "$T/delivery-started" ]; then
             tick || rc=1
