@@ -158,6 +158,15 @@ def test_case(name):
             assert rows['m3']['period_end'] == '2026-03-02', rows['m3']
             assert rows['m4']['period_end'] == '2027-02-27', rows['m4']
             assert rows['m5']['period_end'] == '2026-05-31' and rows['m6']['period_end'] is None, data
+        elif name == 'fixed-past':
+            cfg['monitors']['m5']['reset_policy'] = {'type': 'fixed_date', 'date': '2026-01-01'}
+            (state / 'config/config.json').write_text(json.dumps(cfg))
+            row = status(state)['monitors'][4]
+            assert row['period_start'] == '2026-01-10' and row['period_end'] is None, row
+            cfg['monitors']['m5']['reset_policy']['date'] = '2026-01-10'
+            (state / 'config/config.json').write_text(json.dumps(cfg))
+            row = status(state)['monitors'][4]
+            assert row['period_end'] == row['period_start'] == '2026-01-10', row
         elif name == 'empty':
             assert status(state)['monitors'] == []
         elif name == 'unavailable':
@@ -209,7 +218,8 @@ def test_case(name):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('--case', choices=['values', 'empty', 'unavailable', 'health', 'partial', 'errors', 'legacy'])
+    cases = ['values', 'fixed-past', 'empty', 'unavailable', 'health', 'partial', 'errors', 'legacy']
+    parser.add_argument('--case', choices=cases)
     args = parser.parse_args()
-    for case in [args.case] if args.case else ['values', 'empty', 'unavailable', 'health', 'partial', 'errors', 'legacy']:
+    for case in [args.case] if args.case else cases:
         test_case(case)

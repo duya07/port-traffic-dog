@@ -95,6 +95,15 @@ restore_crontab() (
     if [ -n "$desired" ]; then
         if [ -n "$next" ]; then next=$(printf '%s\n%s' "$next" "$desired"); else next="$desired"; fi
     fi
+    if [ "$had_crontab" = false ] && [ -z "$next" ]; then
+        local removal
+        if removal=$(crontab -r 2>&1); then return 0; fi
+        case "$removal" in
+            'no crontab'|'no crontab for root'|'crontab: no crontab for root') return 0 ;;
+        esac
+        printf '%s\n' "$removal" >&2
+        return 1
+    fi
     printf '%s\n' "$next" | crontab -
 )
 

@@ -2197,6 +2197,7 @@ status_monitor_period() {
     if [ "$type" != none ] && is_valid_date "$next"; then
         end=$(add_days_to_date "$next" -1) || return 1
         date_lt "$end" "$start" && end="$next"
+        date_lt "$end" "$start" && end=""
     fi
     jq -cn --arg start "$start" --arg end "$end" '{start:$start, end:(if $end == "" then null else $end end)}'
 }

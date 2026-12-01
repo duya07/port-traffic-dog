@@ -48,7 +48,10 @@ cat > "$T/stub/crontab" <<EOF
 f="$T/crontab"
 case "\${1:-}" in
     -l) [ -f "\$f" ] && cat "\$f" || { echo "no crontab for root" >&2; exit 1; } ;;
-    -r) rm -f "\$f" ;;
+    -r)
+        if [ -f "$T/deny-cron-remove" ]; then echo 'synthetic removal denied' >&2; exit 1; fi
+        [ -f "\$f" ] || { echo 'no crontab for root' >&2; exit 1; }
+        rm -f "\$f" ;;
     -) cat > "\$f" ;;
     *) cp "\$1" "\$f" ;;
 esac
@@ -232,6 +235,51 @@ PY
 bash "$ROOT/migrate-to-custom.sh" --from-dir "$T/dist-fail-cron" --yes > "$T/m-fail-cron.out" 2>&1 && bad "并发场景失败未报告" || ok "并发场景失败正常报告"
 grep -F '/etc/trafficcop-lite/trafficcop-lite-monitor.sh --check' "$T/crontab" >/dev/null &&
     [ "$(installed_version)" = "1.5.23" ] && ok "独立迁移回滚保留 NTC 新行并恢复旧脚本" || bad "独立迁移回滚丢失 NTC 行"
+
+echo "# migrate-to-custom.sh：回滚还原原本不存在的 crontab"
+cp -a "$DIST" "$T/dist-fail-new-cron"
+python3 - "$T/dist-fail-new-cron/port-traffic-dog.sh" <<'PY'
+from pathlib import Path
+import sys
+p = Path(sys.argv[1])
+old = '        --post-update|--finalize-update) post_update ;;'
+new = '''        --post-update|--finalize-update)
+            printf '%s\\n' '* * * * * /usr/local/bin/dog --tick # port-traffic-dog tick' | crontab - || return 8
+            echo 'synthetic post installed Dog cron'
+            return 9 ;;'''
+text = p.read_text()
+assert text.count(old) == 1
+p.write_text(text.replace(old, new))
+PY
+(cd "$T/dist-fail-new-cron" && sha256sum port-traffic-dog.sh port-ip-guard.sh > SHA256SUMS)
+setup_legacy
+crontab -r
+bash "$ROOT/migrate-to-custom.sh" --from-dir "$T/dist-fail-new-cron" --yes > "$T/m-no-cron.out" 2>&1
+if [ "$?" -ne 0 ] && grep -F 'synthetic post installed Dog cron' "$T/m-no-cron.out" >/dev/null &&
+    [ "$(installed_version)" = "1.5.23" ] && [ ! -e "$T/crontab" ]; then
+    ok "独立迁移回滚还原无 crontab 状态"
+else
+    bad "独立迁移回滚留下了 crontab 文件或未走到后置失败"
+fi
+if [ -e "$T/crontab" ]; then crontab -r; fi
+bash "$ROOT/migrate-to-custom.sh" --from-dir "$T/dist-fail" --yes > "$T/m-already-no-cron.out" 2>&1
+if [ "$?" -ne 0 ] && grep -F '新版本迁移/恢复失败' "$T/m-already-no-cron.out" >/dev/null &&
+    [ ! -e "$T/crontab" ] && ! grep -F 'Dog 定时任务未能恢复' "$T/m-already-no-cron.out" >/dev/null; then
+    ok "crontab -r 报无表时回滚不报警"
+else
+    bad "原本和回滚时均无 crontab，回滚改变状态或误报警"
+fi
+if [ -e "$T/crontab" ]; then crontab -r; fi
+touch "$T/deny-cron-remove"
+bash "$ROOT/migrate-to-custom.sh" --from-dir "$T/dist-fail-new-cron" --yes > "$T/m-denied-cron.out" 2>&1
+if [ "$?" -ne 0 ] && grep -F 'synthetic post installed Dog cron' "$T/m-denied-cron.out" >/dev/null &&
+    grep -F 'synthetic removal denied' "$T/m-denied-cron.out" >/dev/null &&
+    grep -F 'Dog 定时任务未能恢复' "$T/m-denied-cron.out" >/dev/null; then
+    ok "crontab -r 其他错误仍报告回滚失败"
+else
+    bad "crontab -r 的拒绝错误未报告"
+fi
+rm -f "$T/deny-cron-remove"
 
 echo "# migrate-to-custom.sh：上游 1.4.x 格式"
 nft delete table inet port_traffic_monitor 2>/dev/null || true

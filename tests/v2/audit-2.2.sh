@@ -18,7 +18,8 @@ export PORT_TRAFFIC_DOG_CONFIG_DIR="$T/config" PORT_TRAFFIC_DOG_LOCK_FILE="$T/do
 export PORT_TRAFFIC_DOG_INSTALL_PATH="$T/install/port-traffic-dog.sh" PORT_TRAFFIC_DOG_SHORTCUT_PATH="$T/bin/dog"
 export PORT_TRAFFIC_DOG_IP_GUARD_PATH="$T/port-ip-guard.sh" PORT_TRAFFIC_DOG_LOG_FILE="$T/log/traffic.log"
 export TRAFFIC_TOOLS_CRONTAB_LOCK_FILE="$T/shared-crontab.lock"
-export NO_COLOR=1
+# 遗留通知模块从调用方读取 BLUE。
+export NO_COLOR=1 BLUE=''
 source <(sed '$d' "$ROOT/port-traffic-dog.sh")
 mkdir -p "$CONFIG_DIR" "$T/install" "$T/bin"
 default_config_json > "$CONFIG_FILE"
@@ -134,7 +135,6 @@ case "$2" in
     telegram-cancel|wecom-cancel)
         channel="${2%-cancel}"
         source "$ROOT/$channel.sh"
-        BLUE=''
         before=$(sha256sum "$CONFIG_FILE")
         sleep() { :; }
         curl() { return 22; }
@@ -163,7 +163,6 @@ case "$2" in
     telegram-save|wecom-save)
         channel="${2%-save}"
         source "$ROOT/$channel.sh"
-        BLUE=''
         sleep() { :; }
         curl() { return 22; }
         nft() { return 1; }

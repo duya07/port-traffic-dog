@@ -91,7 +91,7 @@ dog edit m1 --notify off              不出现在状态推送中（默认 on；
 
 `dog status --json` 输出只读的 schema 1 对象，包含 `version`、北京时间 ISO 8601 `generated_at`、全部 `monitors`（包括关闭推送的项）以及 `health.nft_table`、`health.nft_drift`、`health.cron_in_sync`。不会安装依赖、补写配置、加锁或恢复规则；读取配置失败时仅向 stderr 报错并返回非零。
 
-每项包含 `id`、`ports`、`remark`、`billing_mode`、`in_bytes`、`out_bytes`、`used_bytes`、`quota_bytes`、`used_percent`、`period_start`、`period_end`、`expiry_date`、`bandwidth_limit`、`notify`、`state`。入站/出站是原始整数计数，`used_bytes` 是按计费倍率计算的合计；无配额时阈值和百分比为 `null`，无自动重置时 `period_end` 为 `null`。`state` 只看配额与到期，优先为到期 `expired`、达到配额 `over`、用量达到80%的 `warn`，其余为 `ok`，不受规则或 cron 漂移影响。nft 不可读时仍输出对象：`nft_table=false`、`nft_drift=null`，未知的计数、用量与百分比均为 `null`，`state=unknown`（已到期仍为 `expired`）；单项计数器缺失时，同样保留未知值，避免误报零用量。表可读时 `nft_drift` 为是否存在规则漂移的布尔值；crontab 读不到时 `cron_in_sync=null`，可读时为是否一致的布尔值。普通 `dog status` 和 `dog list --json` 保持原格式。
+每项包含 `id`、`ports`、`remark`、`billing_mode`、`in_bytes`、`out_bytes`、`used_bytes`、`quota_bytes`、`used_percent`、`period_start`、`period_end`、`expiry_date`、`bandwidth_limit`、`notify`、`state`。入站/出站是原始整数计数，`used_bytes` 是按计费倍率计算的合计；无配额时阈值和百分比为 `null`，无自动重置时 `period_end` 为 `null`。`state` 只看配额与到期，优先为到期 `expired`、达到配额 `over`、用量达到80%的 `warn`，其余为 `ok`，不受规则或 cron 漂移影响。nft 不可读时仍输出对象：`nft_table=false`、`nft_drift=null`，未知的计数、用量与百分比均为 `null`，`state=unknown`（已到期仍为 `expired`）；单项计数器缺失时，同样保留未知值，避免误报零用量。表可读时 `nft_drift` 为是否存在规则漂移的布尔值；crontab 读不到时 `cron_in_sync=null`，可读时为是否一致的布尔值。普通 `dog status` 和 `dog list --json` 保持原格式。字节数为 JSON 整数，超过 `2^53` 时精度无法保证。
 
 菜单分两组，编号竖排：左列“监控项”——1 添加、2 改端口、3 删除、4 配额与重置、5 带宽限制、6 到期日、7 计费与备注、8 立即重置、9 通知；右列“系统维护”——10 自检/修复、11 TC 冲突处理、12 IP Guard、13 依赖管理、14 导入导出、15 操作日志、16 更新、17 卸载（编号与 2.0 相同）。终端宽度不够两列时自动改为单列；监控项表格宽屏显示用量条，较窄时只显示百分比，再窄时每项占两行。
 
