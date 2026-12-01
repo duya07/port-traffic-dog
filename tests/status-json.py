@@ -118,7 +118,8 @@ def snapshot(state):
 
 def status(state, extra=None):
     before = snapshot(state)
-    result = run(state, ['status', '--json'], extra)
+    result = run(state, ['status', '--json'], extra, check=False)
+    assert result.returncode == 0, result.stderr
     assert result.stderr == '', result.stderr
     assert '\x1b' not in result.stdout, result.stdout
     data = json.loads(result.stdout)

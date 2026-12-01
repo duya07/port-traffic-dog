@@ -35,7 +35,7 @@ status_monitor_period() {
         date_lt "$end" "$start" && end="$next"
         date_lt "$end" "$start" && end=""
     fi
-    jq -cn --arg start "$start" --arg end "$end" '{start:$start, end:(if $end == "" then null else $end end)}'
+    jq -cn --arg start "$start" --arg period_end "$end" '{start:$start, end:(if $period_end == "" then null else $period_end end)}'
 }
 
 cli_status_json() {
