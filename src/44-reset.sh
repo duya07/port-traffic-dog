@@ -241,6 +241,10 @@ reset_monitor() {
     read -r in_b out_b used <<< "$cur"
     if nft_reset_monitor "$id"; then
         reset_history_record "$id" "$due" "$in_b" "$out_b" || true
+        if ! config_update 'del(.notifications.quota_alerts.state[$id])' --arg id "$id"; then
+            dog_error "监控项 $id 已清零，配额提前告警档位未能清除"
+            rc=1
+        fi
         stats_rebaseline "$id" 0 0 || true
         traffic_backup_save || true
         log_notification "监控项 $id（$(monitor_label "$id")）流量已重置（${due}），重置前 入站 $(format_bytes "$in_b") 出站 $(format_bytes "$out_b")（原始字节）"

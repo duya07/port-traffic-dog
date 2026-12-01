@@ -82,7 +82,13 @@ post_update() {
         migrate_from_legacy || return 1
     fi
     validate_config_file "$CONFIG_FILE" || return 1
-    restore_runtime || rc=1
+    dog_lock || return 75
+    if restore_runtime; then
+        quota_alert_initialize_locked || rc=1
+    else
+        rc=1
+    fi
+    dog_unlock
     cron_sync || rc=1
     tc_write_interop || true
     return "$rc"

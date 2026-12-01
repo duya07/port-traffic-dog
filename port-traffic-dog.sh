@@ -1210,7 +1210,8 @@ default_config_json() {
                         api_route: "official", custom_api_base: "",
                         status_notifications: { enabled: false, interval: "1h" } },
             wecom: { enabled: false, webhook_url: "", server_name: "",
-                     status_notifications: { enabled: false, interval: "1h" } }
+                     status_notifications: { enabled: false, interval: "1h" } },
+            quota_alerts: { enabled: true, thresholds: [80, 90], state: {} }
         }
     }'
 }
@@ -1227,6 +1228,17 @@ def day_ok: type == "number" and . >= 1 and . <= 31 and floor == .;
 def size_ok: type == "string" and (. == "unlimited" or test("^[0-9]+(\\.[0-9]+)?(K|KB|M|MB|G|GB|T|TB)$"; "i"));
 def rate_ok: type == "string" and (. == "unlimited" or test("^[1-9][0-9]*(kbit|mbit|gbit)$"));
 def interval_ok: type == "string" and IN("1m","15m","30m","1h","2h","6h","12h","24h");
+def quota_alert_errors:
+    if . == null then empty
+    elif type != "object" then "配额提前告警配置无效"
+    else
+        (if .enabled != null and (.enabled | type) != "boolean" then "配额提前告警开关无效" else empty end),
+        (if .thresholds != null and (.thresholds |
+            (type != "array" or length == 0 or length != (unique | length) or
+             any(.[]; type != "number" or . < 1 or . >= 100 or . != floor)))
+         then "配额提前告警阈值必须是 1-99 之间互不重复的整数" else empty end),
+        (if .state != null and (.state | type) != "object" then "配额提前告警状态无效" else empty end)
+    end;
 def spec_bounds: if test("^[0-9]+$") then [tonumber, tonumber]
                  elif test("^[0-9]+-[0-9]+$") then (split("-") | map(tonumber))
                  else null end;
@@ -1277,7 +1289,8 @@ else
     (.notifications // {} | to_entries[] | select(.key | IN("telegram","wecom")) |
       .key as $c | .value |
       (if ((.enabled // false) | type) != "boolean" then "\($c) 开关无效" else empty end),
-      (if ((.status_notifications.interval // "1h") | interval_ok) | not then "\($c) 推送周期无效" else empty end))
+      (if ((.status_notifications.interval // "1h") | interval_ok) | not then "\($c) 推送周期无效" else empty end)),
+    (.notifications.quota_alerts | quota_alert_errors)
   ]
 end
 '
@@ -2546,6 +2559,10 @@ reset_monitor() {
     read -r in_b out_b used <<< "$cur"
     if nft_reset_monitor "$id"; then
         reset_history_record "$id" "$due" "$in_b" "$out_b" || true
+        if ! config_update 'del(.notifications.quota_alerts.state[$id])' --arg id "$id"; then
+            dog_error "监控项 $id 已清零，配额提前告警档位未能清除"
+            rc=1
+        fi
         stats_rebaseline "$id" 0 0 || true
         traffic_backup_save || true
         log_notification "监控项 $id（$(monitor_label "$id")）流量已重置（${due}），重置前 入站 $(format_bytes "$in_b") 出站 $(format_bytes "$out_b")（原始字节）"
@@ -2664,7 +2681,8 @@ monitor_add() {
                           quota: {enabled: false, monthly_limit: "unlimited"},
                           bandwidth_limit: {enabled: false, rate: "unlimited"},
                           reset_policy: {type: "none"}, expiry_date: "", created_at: $now} |
-        .global.next_monitor_id = (($id | ltrimstr("m") | tonumber) + 1)
+        .global.next_monitor_id = (($id | ltrimstr("m") | tonumber) + 1) |
+        del(.notifications.quota_alerts.state[$id])
     ' --arg id "$id" --argjson p "$ports" --arg r "$remark" --arg now "$now"; then
         dog_unlock; return 1
     fi
@@ -2696,7 +2714,7 @@ monitor_remove() {
     if ! nft_remove_monitor "$id"; then
         dog_unlock; dog_log_event monitor_remove 1 "id=$id"; return 1
     fi
-    if ! config_update 'del(.monitors[$id])' --arg id "$id"; then
+    if ! config_update 'del(.monitors[$id], .notifications.quota_alerts.state[$id])' --arg id "$id"; then
         _config_restore "$snap"; nft_rebuild_all || true
         dog_unlock; dog_log_event monitor_remove 1 "id=$id"; return 1
     fi
@@ -2790,7 +2808,8 @@ monitor_split() {
             reset_policy: (if $copy then ($src.reset_policy // {type: "none"}) else {type: "none"} end),
             expiry_date: (if $copy then ($src.expiry_date // "") else "" end), created_at: $now} +
             (if $src.notify == false then {notify: false} else {} end) |
-        .global.next_monitor_id = (($nid | ltrimstr("m") | tonumber) + 1)
+        .global.next_monitor_id = (($nid | ltrimstr("m") | tonumber) + 1) |
+        del(.notifications.quota_alerts.state[$nid])
     ' --arg id "$id" --arg nid "$new_id" --argjson rest "$rest" --argjson move "$move" \
       --arg r "$remark" --arg now "$now" --argjson copy "$([ "$copy" = copy ] && echo true || echo false)" ||
         { dog_unlock; return 1; }
@@ -2825,7 +2844,7 @@ monitor_merge() {
     snap=$(_config_snapshot)
     merged=$(jq -c --arg s "$src" --arg d "$dst" '.monitors[$d].ports + .monitors[$s].ports' "$CONFIG_FILE")
     merged=$(ports_json_normalize "$merged") || { dog_unlock; return 1; }
-    config_update '.monitors[$d].ports = $p | del(.monitors[$s])' \
+    config_update '.monitors[$d].ports = $p | del(.monitors[$s], .notifications.quota_alerts.state[$s])' \
         --arg s "$src" --arg d "$dst" --argjson p "$merged" || { dog_unlock; return 1; }
     if ! {
             nft_render_remove_monitor "$src" "$rt"
@@ -5095,20 +5114,26 @@ manage_notification_channel() {
 }
 
 manage_notifications() {
-    local choice
+    local choice alerts
     while true; do
         ui_title "通知管理"
         ui_kv "Telegram" "$(channel_summary telegram)"
         ui_kv "企业微信" "$(channel_summary wecom)"
         ui_kv "推送范围" "$(notify_scope_summary)"
+        if [ "$(cfg '.notifications.quota_alerts.enabled != false')" = true ]; then
+            alerts="已开启"
+        else
+            alerts="已关闭"
+        fi
         echo
         ui_option 1 "Telegram 设置"
         ui_option 2 "企业微信设置"
         ui_option 3 "选择推送的监控项"
         ui_option 4 "查看通知日志"
+        ui_option 5 "配额提前告警（${alerts}，切换）"
         ui_rule
         ui_option 0 "返回"
-        ui_prompt 4 choice || return 0
+        ui_prompt 5 choice || return 0
         case "$choice" in
             1) manage_notification_channel telegram ;;
             2) manage_notification_channel wecom ;;
@@ -5116,9 +5141,128 @@ manage_notifications() {
             4) ui_title "通知日志" "最近 40 条"
                tail -n 40 "$NOTIFY_LOG_FILE" 2>/dev/null || echo "  暂无日志"
                pause ;;
+            5) config_update '.notifications.quota_alerts.enabled = (.notifications.quota_alerts.enabled == false)' ;;
             0|"") return 0 ;;
         esac
     done
+}
+
+# ── 配额提前告警 ────────────────────────────────────────────────────
+# 调用方持有 Dog 锁。有符合条件的监控项时输出待发事件数组，未跨过档位则为 []。
+quota_alert_events() {
+    local only_id="${1:-}" only_channel="${2:-}" only_level="${3:-}"
+    local options monitors values today monitor limit bytes percent
+    options=$(jq -c --arg c "$only_channel" --arg t "$only_level" '
+        (.notifications // {}) as $n |
+        {enabled: ($n.quota_alerts.enabled != false),
+         channels: (["telegram", "wecom"] | map(select(($c == "" or . == $c) and $n[.].enabled == true))),
+         thresholds: (($n.quota_alerts.thresholds // [80, 90]) | sort |
+                      map(select($t == "" or tostring == $t)))}' "$CONFIG_FILE") || return 1
+    jq -e '.enabled and (.channels | length > 0) and (.thresholds | length > 0)' <<< "$options" >/dev/null || return 0
+    today=$(get_current_date) || return 1
+    monitors=$(jq -c --arg id "$only_id" --arg today "$today" '
+        .monitors | to_entries[] | select($id == "" or .key == $id) |
+        select(.value | .notify != false and .quota.enabled == true and
+               (.quota.monthly_limit // "unlimited") != "unlimited" and
+               ((.expiry_date // "") == "" or .expiry_date > $today))' "$CONFIG_FILE") || return 1
+    [ -n "$monitors" ] || return 0
+    values=$(nft_read_values_checked) || return 1
+    while IFS= read -r monitor; do
+        limit=$(jq -r '.value.quota.monthly_limit' <<< "$monitor") || return 1
+        bytes=$(parse_size_to_bytes "$limit") || return 1
+        [ "$bytes" -gt 0 ] || continue
+        percent=$(jq -nr --argjson v "$values" --argjson m "$monitor" --argjson b "$bytes" '
+            $v[$m.key] as $r | ($r.in + $r.out) *
+            (if $m.value.billing_mode == "single" then 1 else 2 end) * 100 / $b | floor') || return 1
+        jq -c "$MONITOR_LABEL_JQ"'
+            $m.key as $id |
+            ($m.value | {created_at, last_reset_date: .reset_policy.last_reset_date}) as $cycle |
+            .notifications.quota_alerts.state[$id] as $record |
+            $opts.thresholds[] | select(. <= $percent) | tostring as $level |
+            $opts.channels[] as $channel |
+            select($record.period != $cycle or $record.sent[$channel][$level] == null) |
+            {id:$id, channel:$channel, level:$level, percent:$percent, limit:$limit,
+             period:$cycle, label:($m.value | monitor_label)}' \
+            --argjson m "$monitor" --argjson opts "$options" --argjson percent "$percent" --arg limit "$limit" \
+            "$CONFIG_FILE" || return 1
+    done <<< "$monitors" | jq -cs '.'
+}
+
+readonly QUOTA_ALERT_RECORD_JQ='
+    def record($event; $claim):
+        .[$event.id] |= (
+            if .period == $event.period then . else {period:$event.period, sent:{}} end |
+            .sent[$event.channel][$event.level] = $claim
+        );'
+
+# 发送前重新在锁内检查计数、周期和档位，防止并发 tick 重复认领或发送重置前的读数。
+quota_alert_claim() {
+    local id="$1" channel="$2" level="$3" claim="$4" event
+    event=$(quota_alert_events "$id" "$channel" "$level" | jq -c '.[0] // empty') || return 1
+    [ -n "$event" ] || return 0
+    config_update "$QUOTA_ALERT_RECORD_JQ"'
+        .notifications.quota_alerts.state |= record($event; $claim)' \
+        --argjson event "$event" --arg claim "$claim" || return 1
+    printf '%s\n' "$event"
+}
+
+quota_alerts_tick() {
+    local pending event id channel level claim percent limit label report failed=0
+    pending=$(with_dog_lock quota_alert_scan_locked | jq -c '.[]') || return 1
+    [ -n "$pending" ] || return 0
+    claim="$BASHPID:$(date -u +%s)"
+    while IFS= read -r event; do
+        read -r id channel level < <(jq -r '[.id, .channel, .level] | join(" ")' <<< "$event") || return 1
+        if ! event=$(with_dog_lock quota_alert_claim "$id" "$channel" "$level" "$claim"); then
+            failed=1; continue
+        fi
+        [ -n "$event" ] || continue
+        read -r percent limit < <(jq -r '[.percent, .limit] | join(" ")' <<< "$event") || return 1
+        label=$(jq -r '.label' <<< "$event") || return 1
+        report=$(printf '配额提前告警：已达 %s%%\n服务器：%s\n监控项：%s %s\n本周期已使用 %s%%，配额 %s' \
+            "$level" "$(channel_server_name "$channel")" "$id" "$label" "$percent" "$limit")
+        # curl 可能重试。网络调用不持有 Dog 锁。
+        if ! "${channel}_send" "$report"; then
+            failed=1
+            # 只撤自己的档位，保留成功渠道以及重置后其他进程认领的新档位。
+            if ! config_update '
+                ["notifications","quota_alerts","state",$id,"sent",$channel,$level] as $path |
+                if getpath($path) == $claim then delpaths([$path]) else . end' \
+                --arg id "$id" --arg channel "$channel" --arg level "$level" --arg claim "$claim"; then
+                log_notification "配额提前告警失败后无法撤回档位（$id $channel ${level}%）"
+            fi
+        fi
+    done <<< "$pending"
+    return "$failed"
+}
+
+quota_alert_has_state() {
+    jq -e '(.notifications.quota_alerts.state | type) == "object"' "$CONFIG_FILE" >/dev/null
+}
+
+quota_alert_seed_locked() {
+    config_update "$QUOTA_ALERT_RECORD_JQ"'
+        .notifications.quota_alerts.state = (reduce $events[] as $event ({}; record($event; true)))' \
+        --argjson events "$1"
+}
+
+# 后置维护读取恢复后的档位；没有可推送的项也标为初始化完成。
+quota_alert_initialize_locked() {
+    local pending
+    if quota_alert_has_state; then return 0; fi
+    pending=$(quota_alert_events) || return 1
+    quota_alert_seed_locked "${pending:-[]}"
+}
+
+# 若旧 cron 先于 post-update 运行，仅初始化存在可推送的项，不发送历史档位。
+quota_alert_scan_locked() {
+    local pending
+    pending=$(quota_alert_events) || return 1
+    if quota_alert_has_state; then
+        printf '%s\n' "$pending"
+    elif [ -n "$pending" ]; then
+        quota_alert_seed_locked "$pending"
+    fi
 }
 
 # ── 定时任务 ──────────────────────────────────────────────────────
@@ -5240,6 +5384,10 @@ cron_tick() {
     done
     dog_unlock
     collect_machine_traffic >/dev/null 2>&1 || true
+    if ! quota_alerts_tick >/dev/null 2>&1; then
+        failed=1
+        dog_log_event cron_task 1 "step=quota-alerts"
+    fi
     return "$failed"
 }
 
@@ -5526,7 +5674,13 @@ post_update() {
         migrate_from_legacy || return 1
     fi
     validate_config_file "$CONFIG_FILE" || return 1
-    restore_runtime || rc=1
+    dog_lock || return 75
+    if restore_runtime; then
+        quota_alert_initialize_locked || rc=1
+    else
+        rc=1
+    fi
+    dog_unlock
     cron_sync || rc=1
     tc_write_interop || true
     return "$rc"

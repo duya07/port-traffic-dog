@@ -25,7 +25,8 @@ monitor_add() {
                           quota: {enabled: false, monthly_limit: "unlimited"},
                           bandwidth_limit: {enabled: false, rate: "unlimited"},
                           reset_policy: {type: "none"}, expiry_date: "", created_at: $now} |
-        .global.next_monitor_id = (($id | ltrimstr("m") | tonumber) + 1)
+        .global.next_monitor_id = (($id | ltrimstr("m") | tonumber) + 1) |
+        del(.notifications.quota_alerts.state[$id])
     ' --arg id "$id" --argjson p "$ports" --arg r "$remark" --arg now "$now"; then
         dog_unlock; return 1
     fi
@@ -57,7 +58,7 @@ monitor_remove() {
     if ! nft_remove_monitor "$id"; then
         dog_unlock; dog_log_event monitor_remove 1 "id=$id"; return 1
     fi
-    if ! config_update 'del(.monitors[$id])' --arg id "$id"; then
+    if ! config_update 'del(.monitors[$id], .notifications.quota_alerts.state[$id])' --arg id "$id"; then
         _config_restore "$snap"; nft_rebuild_all || true
         dog_unlock; dog_log_event monitor_remove 1 "id=$id"; return 1
     fi
@@ -151,7 +152,8 @@ monitor_split() {
             reset_policy: (if $copy then ($src.reset_policy // {type: "none"}) else {type: "none"} end),
             expiry_date: (if $copy then ($src.expiry_date // "") else "" end), created_at: $now} +
             (if $src.notify == false then {notify: false} else {} end) |
-        .global.next_monitor_id = (($nid | ltrimstr("m") | tonumber) + 1)
+        .global.next_monitor_id = (($nid | ltrimstr("m") | tonumber) + 1) |
+        del(.notifications.quota_alerts.state[$nid])
     ' --arg id "$id" --arg nid "$new_id" --argjson rest "$rest" --argjson move "$move" \
       --arg r "$remark" --arg now "$now" --argjson copy "$([ "$copy" = copy ] && echo true || echo false)" ||
         { dog_unlock; return 1; }
@@ -186,7 +188,7 @@ monitor_merge() {
     snap=$(_config_snapshot)
     merged=$(jq -c --arg s "$src" --arg d "$dst" '.monitors[$d].ports + .monitors[$s].ports' "$CONFIG_FILE")
     merged=$(ports_json_normalize "$merged") || { dog_unlock; return 1; }
-    config_update '.monitors[$d].ports = $p | del(.monitors[$s])' \
+    config_update '.monitors[$d].ports = $p | del(.monitors[$s], .notifications.quota_alerts.state[$s])' \
         --arg s "$src" --arg d "$dst" --argjson p "$merged" || { dog_unlock; return 1; }
     if ! {
             nft_render_remove_monitor "$src" "$rt"

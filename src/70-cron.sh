@@ -117,6 +117,10 @@ cron_tick() {
     done
     dog_unlock
     collect_machine_traffic >/dev/null 2>&1 || true
+    if ! quota_alerts_tick >/dev/null 2>&1; then
+        failed=1
+        dog_log_event cron_task 1 "step=quota-alerts"
+    fi
     return "$failed"
 }
 

@@ -14,7 +14,8 @@ default_config_json() {
                         api_route: "official", custom_api_base: "",
                         status_notifications: { enabled: false, interval: "1h" } },
             wecom: { enabled: false, webhook_url: "", server_name: "",
-                     status_notifications: { enabled: false, interval: "1h" } }
+                     status_notifications: { enabled: false, interval: "1h" } },
+            quota_alerts: { enabled: true, thresholds: [80, 90], state: {} }
         }
     }'
 }
@@ -31,6 +32,17 @@ def day_ok: type == "number" and . >= 1 and . <= 31 and floor == .;
 def size_ok: type == "string" and (. == "unlimited" or test("^[0-9]+(\\.[0-9]+)?(K|KB|M|MB|G|GB|T|TB)$"; "i"));
 def rate_ok: type == "string" and (. == "unlimited" or test("^[1-9][0-9]*(kbit|mbit|gbit)$"));
 def interval_ok: type == "string" and IN("1m","15m","30m","1h","2h","6h","12h","24h");
+def quota_alert_errors:
+    if . == null then empty
+    elif type != "object" then "配额提前告警配置无效"
+    else
+        (if .enabled != null and (.enabled | type) != "boolean" then "配额提前告警开关无效" else empty end),
+        (if .thresholds != null and (.thresholds |
+            (type != "array" or length == 0 or length != (unique | length) or
+             any(.[]; type != "number" or . < 1 or . >= 100 or . != floor)))
+         then "配额提前告警阈值必须是 1-99 之间互不重复的整数" else empty end),
+        (if .state != null and (.state | type) != "object" then "配额提前告警状态无效" else empty end)
+    end;
 def spec_bounds: if test("^[0-9]+$") then [tonumber, tonumber]
                  elif test("^[0-9]+-[0-9]+$") then (split("-") | map(tonumber))
                  else null end;
@@ -81,7 +93,8 @@ else
     (.notifications // {} | to_entries[] | select(.key | IN("telegram","wecom")) |
       .key as $c | .value |
       (if ((.enabled // false) | type) != "boolean" then "\($c) 开关无效" else empty end),
-      (if ((.status_notifications.interval // "1h") | interval_ok) | not then "\($c) 推送周期无效" else empty end))
+      (if ((.status_notifications.interval // "1h") | interval_ok) | not then "\($c) 推送周期无效" else empty end)),
+    (.notifications.quota_alerts | quota_alert_errors)
   ]
 end
 '

@@ -414,20 +414,26 @@ manage_notification_channel() {
 }
 
 manage_notifications() {
-    local choice
+    local choice alerts
     while true; do
         ui_title "通知管理"
         ui_kv "Telegram" "$(channel_summary telegram)"
         ui_kv "企业微信" "$(channel_summary wecom)"
         ui_kv "推送范围" "$(notify_scope_summary)"
+        if [ "$(cfg '.notifications.quota_alerts.enabled != false')" = true ]; then
+            alerts="已开启"
+        else
+            alerts="已关闭"
+        fi
         echo
         ui_option 1 "Telegram 设置"
         ui_option 2 "企业微信设置"
         ui_option 3 "选择推送的监控项"
         ui_option 4 "查看通知日志"
+        ui_option 5 "配额提前告警（${alerts}，切换）"
         ui_rule
         ui_option 0 "返回"
-        ui_prompt 4 choice || return 0
+        ui_prompt 5 choice || return 0
         case "$choice" in
             1) manage_notification_channel telegram ;;
             2) manage_notification_channel wecom ;;
@@ -435,6 +441,7 @@ manage_notifications() {
             4) ui_title "通知日志" "最近 40 条"
                tail -n 40 "$NOTIFY_LOG_FILE" 2>/dev/null || echo "  暂无日志"
                pause ;;
+            5) config_update '.notifications.quota_alerts.enabled = (.notifications.quota_alerts.enabled == false)' ;;
             0|"") return 0 ;;
         esac
     done
