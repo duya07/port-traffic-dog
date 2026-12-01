@@ -28,10 +28,10 @@ cleanup() {
 trap cleanup EXIT
 
 for m in etc usr-local var-lib; do mkdir -p "$T/ov/$m/up" "$T/ov/$m/work"; done
-mount -t overlay overlay -o "lowerdir=/etc,upperdir=$T/ov/etc/up,workdir=$T/ov/etc/work" /etc
-mount -t overlay overlay -o "lowerdir=/usr/local,upperdir=$T/ov/usr-local/up,workdir=$T/ov/usr-local/work" /usr/local
-mount -t overlay overlay -o "lowerdir=/var/lib,upperdir=$T/ov/var-lib/up,workdir=$T/ov/var-lib/work" /var/lib
-mount -t tmpfs tmpfs /run/lock
+mount -t overlay overlay -o "lowerdir=/etc,upperdir=$T/ov/etc/up,workdir=$T/ov/etc/work" /etc || exit $?
+mount -t overlay overlay -o "lowerdir=/usr/local,upperdir=$T/ov/usr-local/up,workdir=$T/ov/usr-local/work" /usr/local || exit $?
+mount -t overlay overlay -o "lowerdir=/var/lib,upperdir=$T/ov/var-lib/up,workdir=$T/ov/var-lib/work" /var/lib || exit $?
+mount -t tmpfs tmpfs /run/lock || exit $?
 
 LEGACY="$T/legacy.sh"
 if [ -n "${LEGACY_SCRIPT:-}" ]; then
