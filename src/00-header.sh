@@ -21,7 +21,7 @@ unset _ptd_locale
 # 北京时间使用固定偏移，不依赖 tzdata（缺 tzdata 时 Asia/Shanghai 会静默退回 UTC）。
 readonly DOG_TZ="CST-8"
 
-readonly SCRIPT_VERSION="2.1.0"
+readonly SCRIPT_VERSION="2.2.0"
 readonly SCRIPT_NAME="端口流量狗"
 readonly CONFIG_SCHEMA=2
 _ptd_self=$(realpath "$0" 2>/dev/null || printf '%s' "$0")

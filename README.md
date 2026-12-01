@@ -3,6 +3,7 @@
 端口流量监控、配额、到期封锁与限速脚本（单文件 Bash，基于 nftables + tc）。
 
 - 上游来源：<https://github.com/zywe03/realm-xwPF>（`port-traffic-dog.sh` 与 `notifications/`）
+- 2.2.0 加强升级回滚和计数灾备，改善窄屏和异常状态显示，加入只读 `dog status --json`、80%/90% 配额提前告警，以及与 TrafficCop Lite 2.1 共用的定时任务锁。
 - 2.0 是一次核心重写：监控项改用稳定 ID，**已有监控项可以直接增删端口而不丢流量**；从 1.5.x 原地升级会无损迁移计数、配额与设置。
 - 2.1：界面重排（主菜单两组竖排编号、监控项表格按显示宽度对齐、子菜单统一样式），可以**按监控项关闭推送**（见“6) 通知”）。
 - 1.5.x 的逐条改动记录见 1.5.23（提交 `8371863`）的 README。
@@ -37,30 +38,30 @@ wget -O alpine-port-traffic-dog-preinstall.sh https://raw.githubusercontent.com/
 sh alpine-port-traffic-dog-preinstall.sh
 ```
 
-## 2) 从 1.5.x 升级
+## 2) 升级到 2.2.0
 
-**只保证从 1.5.x 无损升级**（更早版本请先升级到 1.5.23）。三种方式结果相同：
+已验证从 1.5.23、2.0.0 和 2.1.0 升级。自定义版早于 1.5.x 时，请先升到 1.5.23。
 
-1. 菜单“更新”或 `dog --update`：1.5.x 的更新器会装上 2.0，再由 2.0 执行迁移（为此仓库保留了 `telegram.sh` / `wecom.sh`，它们只供 1.5.x 更新器完整性检查使用，2.0 不再加载）。
-2. `migrate-to-custom.sh`（也适用于上游原版 1.4.x/1.5.x）：
+1. 用已安装版本的更新菜单或 `dog --update` 安装新脚本，再由新版执行迁移与恢复。`telegram.sh` 和 `wecom.sh` 供 1.5.x 更新器检查，2.x 使用内置通知。
+2. 运行 `migrate-to-custom.sh`。此入口也支持旧版上游 1.4.x/1.5.x。
 
    ```bash
    wget -O migrate-to-custom.sh https://raw.githubusercontent.com/duya07/port-traffic-dog/main/migrate-to-custom.sh
    sudo bash migrate-to-custom.sh            # --yes 跳过确认；--from-dir DIR 使用离线发布目录
    ```
 
-   它从 Release 下载并按 `SHA256SUMS` 校验，备份到 `/etc/port-traffic-dog-migration-backup/<时间>/`，新版维护失败会整体回滚。
-3. 手动覆盖脚本后运行 `dog --repair`。
+   脚本按 Release 的 `SHA256SUMS` 校验下载，备份到 `/etc/port-traffic-dog-migration-backup/<时间>/`。新版维护失败时尝试回滚并报告恢复结果。
+3. 手动安装已校验的脚本后，运行 `dog --post-update` 执行迁移、恢复规则和同步定时任务。
 
-迁移做了什么：
+1.5.x 配置的迁移内容
 
 - 每个旧端口键变成一个监控项（按端口排序分配 `m1`、`m2`…），备注、计费方式、配额、重置策略、到期日、限速、通知配置原样保留。
 - 计数从内核读取并换算成原始字节：旧双向计费的计数器本来就被重复规则翻倍，迁移时 ÷2，界面和推送显示的计费流量与升级前一致。读不到内核计数时用 `traffic_data.json` 灾备。
 - 旧 nft 对象、旧定时任务和 `notifications/` 目录被替换；root crontab 里的其他任务和 `PATH=` 行不动。
-- 迁移前状态备份在 `/etc/port-traffic-dog/backups/migrate-1.5-<时间>/`（配置、crontab、nft 表、tc 状态、灾备文件）。
+- 迁移前快照保存在 `/etc/port-traffic-dog/backups/migrate-1.5-<时间>.<随机后缀>/`，包含原配置、定时任务、nft 表、计数灾备、历史和通知目录中已有的内容。
 - 上游 1.4.x 的端口组计数无法逐项拆分，只能使用 `traffic_data.json` 中的值；`migrate-to-custom.sh` 会先提示再继续。
 
-回退到 1.5.x（不常用）：先用迁移备份里的 `crontab.txt` 恢复定时任务，删除 `inet port_traffic_monitor` 表，把迁移备份里的文件放回 `/etc/port-traffic-dog/`、装回 1.5.x 脚本，再运行 `port-traffic-dog.sh --restore-nft-runtime`。想保留升级后产生的流量，需先把 2.0 计数（`dog list --json`）乘以计费倍率写进 `traffic_data.json`。
+回退到 1.5.x（不常用）：先用迁移备份里的 `crontab.txt` 恢复定时任务，删除 `inet port_traffic_monitor` 表，把迁移备份里的文件放回 `/etc/port-traffic-dog/`、装回 1.5.x 脚本，再运行 `port-traffic-dog.sh --restore-nft-runtime`。想保留升级后产生的流量，需先把 2.2 的原始计数（`dog list --json`）乘以计费倍率写进 `traffic_data.json`。
 
 ## 3) 使用
 
@@ -109,7 +110,7 @@ dog edit m1 --notify off              不出现在状态推送中（默认 on；
 | `dog --update [--force]` | 从 Release 更新（校验 `SHA256SUMS`，失败回滚；同版本不重装、拒绝降级，`--force` 可强制） |
 | `dog --uninstall [--keep-config]` | 删除规则、限速、定时任务和脚本；默认连配置一起删 |
 
-1.5.x 的命令名（`--snapshot-traffic`、`--send-telegram-status`、`--restore-nft-runtime` 等）仍可调用，映射到 2.0 的对应功能。
+1.5.x 的命令名（`--snapshot-traffic`、`--send-telegram-status`、`--restore-nft-runtime` 等）仍可调用，映射到 2.x 的对应功能。
 
 ## 4) 统计、配额、重置与到期
 
@@ -180,10 +181,10 @@ sudo crontab -l | grep -E 'port-traffic-dog' || echo "cron 已清理"
 tools/build.sh
 bash tests/v2/unit.sh                 # 纯函数
 sudo bash tests/v2/core.sh            # unshare -n 中跑真实 nft
-sudo bash tests/v2/upgrade-1.5.sh     # 私有挂载中运行真实 1.5.23 更新器与 migrate-to-custom
+sudo bash tests/v2/upgrade-1.5.sh     # 私有挂载中验证 1.5.23、2.0.0、2.1.0 更新与迁移
 bash tests/logging.sh; python3 tests/dependencies.py; python3 tests/menu-layout.py; bash tests/ip-guard-regression.sh
 ```
 
 真实 TC 测试（会让内核加载 ifb/sch_htb 等全局模块）只在可丢弃的测试机上跑，入口在 TrafficCop Lite 的 `tests/integration-netns.sh`（`DOG_SCRIPT=…/port-traffic-dog.sh`）。
 
-发布：`tools/release.sh v2.1.0` 生成 `dist/port-traffic-dog.sh`、`dist/port-ip-guard.sh`、`dist/SHA256SUMS`，再 `gh release create v2.1.0 dist/*`。`--update` 与 `migrate-to-custom.sh` 只接受与 `SHA256SUMS` 一致的 Release 资产。
+发布时运行 `tools/release.sh v2.2.0` 生成 `dist/port-traffic-dog.sh`、`dist/port-ip-guard.sh`、`dist/SHA256SUMS`，再用 `gh release create v2.2.0 dist/*` 上传。`--update` 与 `migrate-to-custom.sh` 只接受与 `SHA256SUMS` 一致的 Release 资产。
