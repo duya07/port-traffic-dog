@@ -316,5 +316,8 @@ eq "2.2 复核回归" "$?" 0
 bash "$ROOT/tests/v2/features-2.2.sh"
 eq "2.2 新功能回归" "$?" 0
 
+python3 "$ROOT/tests/status-json.py"
+eq "2.2 只读 JSON 状态" "$?" 0
+
 echo "通过 $PASS，失败 $FAIL"
 [ "$FAIL" -eq 0 ]

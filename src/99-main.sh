@@ -7,6 +7,7 @@ ${SCRIPT_NAME} v${SCRIPT_VERSION}
 用法：dog                         打开交互菜单
       dog list [--json]           列出监控项
       dog status                  打印状态报告（与推送内容相同：只含开启推送的监控项）
+      dog status --json           只读 JSON 快照（包含全部监控项，不补写配置）
       dog add <端口> [--remark R]  添加监控项；"80,443" 为一项，"80;443" 为两项，"8000-8010" 为端口段
       dog edit <ID|端口> [选项]    修改监控项：
           --add P,P   --del P,P   --set P,P        增加 / 删除 / 整组替换端口（流量连续）
@@ -123,6 +124,11 @@ main() {
         --dependencies) shift; dependency_cli "$@"; return ;;
         --uninstall) uninstall_dog "${2:-}"; return ;;
         --logs) show_operation_logs; return ;;   # 只读，不创建配置目录
+        status)
+            if [ "${2:-}" = --json ]; then
+                [ "$#" -eq 2 ] || { printf 'status --json 不接受其他参数\n' >&2; return 2; }
+                cli_status_json; return
+            fi ;;
     esac
 
     if ! command -v jq >/dev/null 2>&1 || ! command -v nft >/dev/null 2>&1; then
