@@ -221,18 +221,20 @@ monitor_set_remark() {
 
 # 设置配额：$2 为 "300GB" 之类或 0（取消）。
 monitor_set_quota() {
-    local id="$1" limit="$2" rc=0
-    if [ "$limit" != "0" ]; then
+    local id="$1" limit="$2" rc=0 enabled=true
+    if [ "$limit" = "0" ]; then
+        limit=unlimited
+        enabled=false
+    else
         validate_quota "$limit" || { dog_error "配额格式无效，示例：500GB、1.5TB、800MB"; return 1; }
         limit="${limit^^}"
     fi
     dog_lock || return 75
-    if [ "$limit" = "0" ]; then
-        config_update '.monitors[$id].quota.enabled = false | .monitors[$id].quota.monthly_limit = "unlimited"' --arg id "$id" || rc=1
-    else
-        config_update '.monitors[$id].quota.enabled = true | .monitors[$id].quota.monthly_limit = $l' \
-            --arg id "$id" --arg l "$limit" || rc=1
-    fi
+    config_update '
+        .monitors[$id].quota as $old |
+        .monitors[$id].quota |= (.enabled = $enabled | .monthly_limit = $limit) |
+        if .monitors[$id].quota != $old then del(.notifications.quota_alerts.state[$id]) else . end
+    ' --arg id "$id" --argjson enabled "$enabled" --arg limit "$limit" || rc=1
     [ "$rc" -eq 0 ] && { nft_sync_monitor "$id" || rc=1; }
     dog_unlock
     dog_log_event quota_apply "$rc" "id=$id"
@@ -245,7 +247,10 @@ monitor_set_billing() {
     local id="$1" mode="$2" rc=0
     case "$mode" in single|double) ;; *) dog_error "计费模式只能是 single 或 double"; return 1 ;; esac
     dog_lock || return 75
-    config_update '.monitors[$id].billing_mode = $m' --arg id "$id" --arg m "$mode" || rc=1
+    config_update '
+        if (.monitors[$id].billing_mode // "double") != $m then del(.notifications.quota_alerts.state[$id]) else . end |
+        .monitors[$id].billing_mode = $m
+    ' --arg id "$id" --arg m "$mode" || rc=1
     [ "$rc" -eq 0 ] && { nft_sync_monitor "$id" || rc=1; }
     dog_unlock
     dog_log_event config_update "$rc" "id=$id" "mode=$mode"

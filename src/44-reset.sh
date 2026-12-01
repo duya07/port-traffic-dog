@@ -153,7 +153,13 @@ monitor_next_reset() {
 # 设置新策略：$2 为策略 JSON；立即计算 next_reset_date。
 monitor_set_reset_policy() {
     local id="$1" policy="$2" next=""
-    config_update '.monitors[$id].reset_policy = $p' --arg id "$id" --argjson p "$policy" || return 1
+    config_update "$QUOTA_ALERT_PERIOD_JQ"'
+        (.monitors[$id] | quota_alert_period) as $old_period |
+        .monitors[$id].reset_policy = $p |
+        if (.notifications.quota_alerts.state[$id].period? // null) == $old_period then
+            .notifications.quota_alerts.state[$id].period = (.monitors[$id] | quota_alert_period)
+        else del(.notifications.quota_alerts.state[$id]) end
+    ' --arg id "$id" --argjson p "$policy" || return 1
     if monitor_has_auto_reset "$id"; then
         local from
         from=$(get_current_date)

@@ -1,4 +1,6 @@
 # ── 配额提前告警 ────────────────────────────────────────────────────
+readonly QUOTA_ALERT_PERIOD_JQ='def quota_alert_period: {created_at, last_reset_date: .reset_policy.last_reset_date};'
+
 # 调用方持有 Dog 锁。有符合条件的监控项时输出待发事件数组，未跨过档位则为 []。
 quota_alert_events() {
     local only_id="${1:-}" only_channel="${2:-}" only_level="${3:-}"
@@ -25,9 +27,9 @@ quota_alert_events() {
         percent=$(jq -nr --argjson v "$values" --argjson m "$monitor" --argjson b "$bytes" '
             $v[$m.key] as $r | ($r.in + $r.out) *
             (if $m.value.billing_mode == "single" then 1 else 2 end) * 100 / $b | floor') || return 1
-        jq -c "$MONITOR_LABEL_JQ"'
+        jq -c "$MONITOR_LABEL_JQ$QUOTA_ALERT_PERIOD_JQ"'
             $m.key as $id |
-            ($m.value | {created_at, last_reset_date: .reset_policy.last_reset_date}) as $cycle |
+            ($m.value | quota_alert_period) as $cycle |
             .notifications.quota_alerts.state[$id] as $record |
             $opts.thresholds[] | select(. <= $percent) | tostring as $level |
             $opts.channels[] as $channel |

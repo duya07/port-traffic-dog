@@ -5,7 +5,7 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 if [ "${1:-}" != --case ]; then
     failures=0
-    for name in thresholds partial-failure skip reset cycle-change period-stable reuse topology upgrade upgrade-first-tick menu concurrency validation; do
+    for name in thresholds partial-failure skip reset cycle-change period-stable quota-edit billing-edit reset-policy-edit reuse topology upgrade upgrade-first-tick menu concurrency validation; do
         if bash "$0" --case "$name"; then echo "PASS $name"; else echo "FAIL $name"; failures=$((failures + 1)); fi
     done
     echo "quota-alerts: failures=$failures"
@@ -171,6 +171,40 @@ case "$2" in
         tick; sent_count 'telegram 80' 1
         export PTD_DATE=2028-01-26
         tick; sent_count 'telegram 80' 1 ;;
+    quota-edit)
+        tick; sent_count 'telegram 80' 1
+        monitor_set_quota m1 100kb
+        tick; check_count 1
+        monitor_set_quota m1 90KB
+        jq -e '.notifications.quota_alerts.state | type == "object" and (has("m1") | not)' "$CONFIG_FILE" >/dev/null
+        tick; sent_count 'telegram 80' 2; check_count 2
+        monitor_set_quota m1 0
+        jq -e '.notifications.quota_alerts.state | has("m1") | not' "$CONFIG_FILE" >/dev/null
+        tick; check_count 2 ;;
+    billing-edit)
+        tick; sent_count 'telegram 80' 1
+        monitor_set_billing m1 double
+        tick; check_count 1
+        monitor_set_billing m1 single
+        jq -e '.notifications.quota_alerts.state | type == "object" and (has("m1") | not)' "$CONFIG_FILE" >/dev/null
+        percent 160; tick; sent_count 'telegram 80' 2; check_count 2 ;;
+    reset-policy-edit)
+        config_update '.monitors.m1.reset_policy={type:"monthly",day:1,last_reset_date:"2028-01-01",next_reset_date:"2028-02-01"}'
+        tick; sent_count 'telegram 80' 1
+        sent=$(jq -c '.notifications.quota_alerts.state.m1.sent' "$CONFIG_FILE")
+        monitor_set_reset_policy m1 '{"type":"monthly","day":2}'
+        jq -e --argjson sent "$sent" '
+            .monitors.m1.reset_policy as $p | .notifications.quota_alerts.state.m1 as $r |
+            (($p | has("last_reset_date")) | not) and $p.next_reset_date=="2028-02-02" and
+            $r.period.last_reset_date==null and $r.sent==$sent' "$CONFIG_FILE" >/dev/null
+        percent 90; tick; sent_count 'telegram 80' 1; sent_count 'telegram 90' 1
+        # 已实际换期的旧记录不能随设置迁入当前周期。
+        config_update '.monitors.m1.reset_policy.last_reset_date="2028-01-15"'
+        monitor_set_reset_policy m1 '{"type":"none"}'
+        tick; sent_count 'telegram 80' 2; sent_count 'telegram 90' 2
+        config_update '.notifications.quota_alerts.state.m1="无效记录"'
+        monitor_set_reset_policy m1 '{"type":"none"}'
+        jq -e '.notifications.quota_alerts.state | has("m1") | not' "$CONFIG_FILE" >/dev/null ;;
     reuse)
         tick; sent_count 'telegram 80' 1
         saved=$(jq -c '.notifications.quota_alerts.state.m1' "$CONFIG_FILE")

@@ -2472,7 +2472,13 @@ monitor_next_reset() {
 # 设置新策略：$2 为策略 JSON；立即计算 next_reset_date。
 monitor_set_reset_policy() {
     local id="$1" policy="$2" next=""
-    config_update '.monitors[$id].reset_policy = $p' --arg id "$id" --argjson p "$policy" || return 1
+    config_update "$QUOTA_ALERT_PERIOD_JQ"'
+        (.monitors[$id] | quota_alert_period) as $old_period |
+        .monitors[$id].reset_policy = $p |
+        if (.notifications.quota_alerts.state[$id].period? // null) == $old_period then
+            .notifications.quota_alerts.state[$id].period = (.monitors[$id] | quota_alert_period)
+        else del(.notifications.quota_alerts.state[$id]) end
+    ' --arg id "$id" --argjson p "$policy" || return 1
     if monitor_has_auto_reset "$id"; then
         local from
         from=$(get_current_date)
@@ -2878,18 +2884,20 @@ monitor_set_remark() {
 
 # 设置配额：$2 为 "300GB" 之类或 0（取消）。
 monitor_set_quota() {
-    local id="$1" limit="$2" rc=0
-    if [ "$limit" != "0" ]; then
+    local id="$1" limit="$2" rc=0 enabled=true
+    if [ "$limit" = "0" ]; then
+        limit=unlimited
+        enabled=false
+    else
         validate_quota "$limit" || { dog_error "配额格式无效，示例：500GB、1.5TB、800MB"; return 1; }
         limit="${limit^^}"
     fi
     dog_lock || return 75
-    if [ "$limit" = "0" ]; then
-        config_update '.monitors[$id].quota.enabled = false | .monitors[$id].quota.monthly_limit = "unlimited"' --arg id "$id" || rc=1
-    else
-        config_update '.monitors[$id].quota.enabled = true | .monitors[$id].quota.monthly_limit = $l' \
-            --arg id "$id" --arg l "$limit" || rc=1
-    fi
+    config_update '
+        .monitors[$id].quota as $old |
+        .monitors[$id].quota |= (.enabled = $enabled | .monthly_limit = $limit) |
+        if .monitors[$id].quota != $old then del(.notifications.quota_alerts.state[$id]) else . end
+    ' --arg id "$id" --argjson enabled "$enabled" --arg limit "$limit" || rc=1
     [ "$rc" -eq 0 ] && { nft_sync_monitor "$id" || rc=1; }
     dog_unlock
     dog_log_event quota_apply "$rc" "id=$id"
@@ -2902,7 +2910,10 @@ monitor_set_billing() {
     local id="$1" mode="$2" rc=0
     case "$mode" in single|double) ;; *) dog_error "计费模式只能是 single 或 double"; return 1 ;; esac
     dog_lock || return 75
-    config_update '.monitors[$id].billing_mode = $m' --arg id "$id" --arg m "$mode" || rc=1
+    config_update '
+        if (.monitors[$id].billing_mode // "double") != $m then del(.notifications.quota_alerts.state[$id]) else . end |
+        .monitors[$id].billing_mode = $m
+    ' --arg id "$id" --arg m "$mode" || rc=1
     [ "$rc" -eq 0 ] && { nft_sync_monitor "$id" || rc=1; }
     dog_unlock
     dog_log_event config_update "$rc" "id=$id" "mode=$mode"
@@ -5149,6 +5160,8 @@ manage_notifications() {
 }
 
 # ── 配额提前告警 ────────────────────────────────────────────────────
+readonly QUOTA_ALERT_PERIOD_JQ='def quota_alert_period: {created_at, last_reset_date: .reset_policy.last_reset_date};'
+
 # 调用方持有 Dog 锁。有符合条件的监控项时输出待发事件数组，未跨过档位则为 []。
 quota_alert_events() {
     local only_id="${1:-}" only_channel="${2:-}" only_level="${3:-}"
@@ -5175,9 +5188,9 @@ quota_alert_events() {
         percent=$(jq -nr --argjson v "$values" --argjson m "$monitor" --argjson b "$bytes" '
             $v[$m.key] as $r | ($r.in + $r.out) *
             (if $m.value.billing_mode == "single" then 1 else 2 end) * 100 / $b | floor') || return 1
-        jq -c "$MONITOR_LABEL_JQ"'
+        jq -c "$MONITOR_LABEL_JQ$QUOTA_ALERT_PERIOD_JQ"'
             $m.key as $id |
-            ($m.value | {created_at, last_reset_date: .reset_policy.last_reset_date}) as $cycle |
+            ($m.value | quota_alert_period) as $cycle |
             .notifications.quota_alerts.state[$id] as $record |
             $opts.thresholds[] | select(. <= $percent) | tostring as $level |
             $opts.channels[] as $channel |
