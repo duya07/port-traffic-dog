@@ -29,6 +29,16 @@ YELLOW='\033[0;33m'
 GREEN='\033[0;32m'
 BLUE='\033[0;34m'
 NC='\033[0m'
+BOLD_CYAN='\033[1;36m'
+
+if [ -n "${NO_COLOR:-}" ] || [ "${TERM:-}" = dumb ] || [ ! -t 1 ]; then
+    RED=''
+    YELLOW=''
+    GREEN=''
+    BLUE=''
+    NC=''
+    BOLD_CYAN=''
+fi
 
 declare -A POLICY_LIMIT=()
 declare -A POLICY_IDLE=()
@@ -1519,32 +1529,287 @@ uninstall_feature() (
     echo "IP 上限测试功能已卸载。"
 )
 
+guard_ui_columns() {
+    local columns="${COLUMNS:-80}"
+    [[ "$columns" =~ ^[0-9]+$ ]] || columns=80
+    [ "$columns" -lt 20 ] && columns=20
+    [ "$columns" -gt 500 ] && columns=500
+    printf '%s\n' "$columns"
+}
+
+guard_ui_width() {
+    local text="$1" ansi=$'\033''\[[0-9;]*m' width=0 index code LC_ALL=C.UTF-8
+    while [[ "$text" =~ $ansi ]]; do
+        text=${text/"${BASH_REMATCH[0]}"/}
+    done
+    for ((index = 0; index < ${#text}; index++)); do
+        printf -v code '%d' "'${text:index:1}"
+        if (( (code >= 0x2e80 && code <= 0xa4cf) || (code >= 0xff00 && code <= 0xff60) )); then
+            width=$((width + 2))
+        else
+            width=$((width + 1))
+        fi
+    done
+    printf '%s' "$width"
+}
+
+# These cells contain only the component's labels, ASCII data and SGR colors.
+guard_ui_pad() {
+    local text="$1" target="$2" width
+    width=$(guard_ui_width "$text")
+    [ "$target" -ge "$width" ] || target="$width"
+    printf '%s%*s' "$text" "$((target - width))" ''
+}
+
+guard_ui_pair() {
+    local columns="$1" first="$2" second="$3" separator="$4"
+    if [ "$(guard_ui_width "$first$separator$second")" -le "$columns" ]; then
+        printf '%s%s%s\n' "$first" "$separator" "$second"
+    else
+        printf '%s\n%s\n' "$first" "$second"
+    fi
+}
+
+guard_ui_rule() {
+    local columns rule
+    columns=$(guard_ui_columns)
+    printf -v rule '%*s' "$columns" ''
+    printf '%s\n' "${rule// /─}"
+}
+
+guard_ui_title() {
+    local title="$1" tag="${2:-}"
+    printf '%b=== %s%b' "$BOLD_CYAN" "$title" "$NC"
+    [ -n "$tag" ] && printf ' %b（%s）%b' "$YELLOW" "$tag" "$NC"
+    printf ' ===\n'
+}
+
+guard_ui_note() {
+    printf '  %s\n' "$1"
+}
+
+guard_ui_explanation() {
+    local columns
+    columns=$(guard_ui_columns)
+    guard_ui_pair "$columns" '  仅保护本机 INPUT。' '  不处理内核 FORWARD 流量。' ' '
+    guard_ui_pair "$columns" '  NAT/代理后可能共用来源 IP。' '  同 IP 的连接分别计数。' ' '
+    guard_ui_pair "$columns" '  故障时放行。' '  不建议限制当前 SSH 端口。' ' '
+}
+
+guard_ui_value() {
+    local used="$1" limit="$2" color=''
+    if [ "$limit" = 0 ]; then
+        if [[ "$used" =~ ^[0-9]+$ ]]; then
+            printf '%s / 不限' "$used"
+        else
+            printf '不限'
+        fi
+        return 0
+    fi
+    if [ "$used" = null ] || ! [[ "$used" =~ ^[0-9]+$ ]]; then
+        printf '未知 / %s' "$limit"
+        return 0
+    fi
+    if [ $((used * 100)) -ge $((limit * 90)) ]; then
+        color="$RED"
+    elif [ $((used * 100)) -ge $((limit * 75)) ]; then
+        color="$YELLOW"
+    fi
+    if [ -n "$color" ]; then
+        printf '%b%s / %s%b' "$color" "$used" "$limit" "$NC"
+    else
+        printf '%s / %s' "$used" "$limit"
+    fi
+}
+
+guard_ui_port_state() {
+    local live="$1" ips="$2" connections="$3" max_ips="$4" max_connections="$5"
+    if [ "$live" != true ]; then
+        printf '■ 未核验'
+    elif [ "$max_ips" != 0 ] && [ "$ips" != null ] && [ "$ips" -ge "$max_ips" ]; then
+        printf '▲ IP 已满'
+    elif [ "$max_connections" != 0 ] && [ "$connections" != null ] && [ "$connections" -ge "$max_connections" ]; then
+        printf '▲ 连接已满'
+    elif { [ "$max_ips" != 0 ] && [ "$ips" = null ]; } ||
+         { [ "$max_connections" != 0 ] && [ "$connections" = null ]; }; then
+        printf '▲ 用量未知'
+    else
+        printf '● 正常'
+    fi
+}
+
+guard_ui_time() {
+    local value="$1"
+    if [[ "$value" =~ ^[0-9]+$ ]]; then
+        date -d "@$value" '+%m-%d %H:%M' 2>/dev/null || printf '未知'
+    else
+        printf '未知'
+    fi
+}
+
+guard_ui_status_line() {
+    local data="$1" live queue configured started now elapsed duration rejected count_line last last_at last_port last_reason columns
+    columns=$(guard_ui_columns)
+    IFS=$'\t' read -r live queue configured started rejected last_at last_port last_reason < <(
+        jq -r '[.engine_live,.queue,(.ports|length),(.started_at // "null"),
+                (.rejected_total // "未知"),(.last_reject.at // "null"),
+                (.last_reject.port // "未知"),(.last_reject.reason // "null")] | @tsv' <<< "$data"
+    )
+    if [ "$live" = true ]; then
+        now=$(date +%s)
+        duration='运行时长未知'
+        if [[ "$started" =~ ^[0-9]+$ ]] && [ "$started" -le "$now" ]; then
+            elapsed=$((now - started))
+            duration="已运行 $((elapsed / 86400)) 天 $(((elapsed % 86400) / 3600)) 小时"
+        fi
+        case "$last_reason" in
+            ip_limit) last_reason='在线 IP 已满' ;;
+            connection_limit) last_reason='连接数已满' ;;
+        esac
+        guard_ui_pair "$columns" "● 运行中   队列 $queue   端口 $configured 个" "$duration" '   '
+        count_line="  自启动以来拒绝 $rejected 次"
+        if [ "$last_reason" != null ]; then
+            last="最近 $(guard_ui_time "$last_at") 端口 $last_port"
+            if [ "$(guard_ui_width "$last（$last_reason）")" -gt "$columns" ]; then
+                printf '%s\n' "$count_line"
+                guard_ui_pair "$columns" "$last" "  $last_reason" '；'
+                return 0
+            fi
+            last="$last（$last_reason）"
+        elif [ "$rejected" = 0 ]; then
+            last='最近 无'
+        else
+            last='最近 未知'
+        fi
+        guard_ui_pair "$columns" "$count_line" "$last" '；'
+    else
+        guard_ui_pair "$columns" '■ 引擎未运行或状态未核验' "端口 $configured 个" '   '
+        guard_ui_note '请选择 3. 自检并重建规则。'
+    fi
+}
+
+guard_ui_menu() {
+    local data configured live columns port max_ips max_connections idle ips connections ip_cell connection_cell state
+    data=$(guard_status_json) || return 1
+    columns=$(guard_ui_columns)
+    if [ "$columns" -lt 60 ]; then
+        guard_ui_title '在线 IP / 并发连接限制'
+        printf '（测试中）\n'
+    else
+        guard_ui_title '在线 IP / 并发连接限制' '测试中'
+    fi
+    guard_ui_rule
+    configured=$(jq '.ports|length' <<< "$data")
+    if [ "$configured" -eq 0 ]; then
+        printf '○ 尚未设置任何限制\n'
+        guard_ui_explanation
+    else
+        guard_ui_status_line "$data"
+        guard_ui_rule
+        if [ "$columns" -ge 60 ]; then
+            printf '  %s%s%s%s %s\n' "$(guard_ui_pad '端口' 7)" "$(guard_ui_pad '在线 IP' 14)" \
+                "$(guard_ui_pad '连接数' 14)" "$(guard_ui_pad '空闲保留' 9)" '状态'
+        fi
+        live=$(jq -r '.engine_live' <<< "$data")
+        jq -r '.ports | to_entries | sort_by(.key|tonumber)[] | .value as $p |
+            [.key,$p.max_ips,$p.max_connections,$p.idle_timeout,
+             ($p.online_ips // "null"),($p.connections // "null")] | @tsv' <<< "$data" |
+        while IFS=$'\t' read -r port max_ips max_connections idle ips connections; do
+            ip_cell=$(guard_ui_value "$ips" "$max_ips")
+            connection_cell=$(guard_ui_value "$connections" "$max_connections")
+            state=$(guard_ui_port_state "$live" "$ips" "$connections" "$max_ips" "$max_connections")
+            if [ "$columns" -ge 60 ] && [ "$(guard_ui_width "$ip_cell")" -lt 14 ] &&
+               [ "$(guard_ui_width "$connection_cell")" -lt 14 ]; then
+                printf '  %s%s%s%s %s\n' "$(guard_ui_pad "$port" 7)" "$(guard_ui_pad "$ip_cell" 14)" \
+                    "$(guard_ui_pad "$connection_cell" 14)" "$(guard_ui_pad "$idle 秒" 9)" "$state"
+            else
+                guard_ui_pair "$columns" "端口 $port：IP $ip_cell" "$state" '  '
+                guard_ui_pair "$columns" "  连接 $connection_cell" "空闲 $idle 秒" '；'
+            fi
+        done
+    fi
+    guard_ui_rule
+    if [ "$columns" -ge 60 ]; then
+        printf '  1. 添加/修改限制      4. 卸载组件\n'
+        printf '  2. 删除限制           5. 查看日志\n'
+        printf '  3. 自检并重建规则     6. 端口详情（在线来源）\n'
+        printf '  0. 返回\n'
+    else
+        printf '  1. 添加/修改限制\n  2. 删除限制\n  3. 自检并重建规则\n'
+        printf '  4. 卸载组件\n  5. 查看日志\n  6. 端口详情\n  0. 返回\n'
+    fi
+}
+
+guard_ui_details() {
+    local data port columns fields max_ips max_connections idle ips connections rejected
+    local records sources_truncated sources ip source_connections last_seen activity
+    printf '\n'
+    read -r -p '查看哪个 TCP 端口: ' port || return 0
+    printf '\n'
+    data=$(guard_status_json) || return 1
+    if ! fields=$(jq -er --arg port "$port" '.ports[$port] | objects |
+        [.max_ips,.max_connections,.idle_timeout,(.online_ips // "null"),
+         (.connections // "null"),(.rejected // "未知")] | @tsv' <<< "$data"); then
+        echo '该端口未配置限制。'
+        return 0
+    fi
+    IFS=$'\t' read -r max_ips max_connections idle ips connections rejected <<< "$fields"
+    columns=$(guard_ui_columns)
+    guard_ui_title "端口 $port 详情"
+    guard_ui_pair "$columns" "上限：在线 IP $(guard_ui_value "$ips" "$max_ips")" \
+        "连接 $(guard_ui_value "$connections" "$max_connections")" '；'
+    guard_ui_pair "$columns" "空闲保留 $idle 秒" "自启动以来拒绝 $rejected 次" '；'
+    if [ "$(jq -r '.engine_live' <<< "$data")" != true ]; then
+        printf '无可信来源记录。\n引擎未运行或状态未核验。\n'
+        return 0
+    fi
+    records=$(jq -r --arg port "$port" '.ports[$port] | objects |
+        (if .sources_truncated == true then "true" else "false" end),
+        (.sources | arrays | .[:50][] | objects |
+         select(.ip | strings | length <= 39 and test("^[0-9A-Fa-f:.]+$") and (test("[[:space:]]") | not)) |
+         [.ip,(.connections // "未知"),(.last_seen // "null")] | @tsv)' "$DAEMON_STATE_FILE" 2>/dev/null) || records=''
+    sources_truncated=${records%%$'\n'*}
+    if [[ "$records" != *$'\n'* ]]; then
+        printf '无可信来源记录。\n'
+        return 0
+    fi
+    sources=${records#*$'\n'}
+    [ "$sources_truncated" != true ] || printf '来源超过 50 条，只显示前 50 条。\n'
+    while IFS=$'\t' read -r ip source_connections last_seen; do
+        if [ "$source_connections" = 0 ]; then
+            activity='空闲保留中'
+        else
+            activity="连接 $source_connections；最后活动 $(guard_ui_time "$last_seen")"
+        fi
+        guard_ui_pair "$columns" "$ip" "  $activity" '  '
+    done <<< "$sources"
+}
+
 interactive_menu() {
     while true; do
-        clear 2>/dev/null || true
-        show_status
-        echo
-        echo "1. 添加或修改端口上限"
-        echo "2. 删除端口上限"
-        echo "3. 自检并重建"
-        echo "4. 卸载此测试功能"
-        echo "5. 查看 IP Guard 日志"
-        echo "0. 返回 Dog 主菜单"
+        if [ -n "$BOLD_CYAN" ]; then clear 2>/dev/null || true; fi
+        guard_ui_menu
         echo
         local choice port limit connections idle
-        read -r -p "请选择 [0-5]: " choice || return 0
+        read -r -p '请选择 [0-6]: ' choice || return 0
+        printf '\n'
         case "$choice" in
             1)
-                read -r -p "单个 TCP 端口 [1-65535]: " port || return 0
-                read -r -p "最多同时在线 IP 数 [0-$MAX_LIMIT，0=不限]: " limit || return 0
-                read -r -p "最多并发 TCP 连接数 [0-$MAX_LIMIT，0=不限]: " connections || return 0
+                guard_ui_note '添加/修改限制前请先阅读：'
+                guard_ui_explanation
+                read -r -p '单个 TCP 端口 [1-65535]: ' port || return 0
+                printf '\n'
+                read -r -p "在线 IP 上限 [0-$MAX_LIMIT，0=不限]: " limit || return 0
+                printf '\n'
+                read -r -p "连接数上限 [0-$MAX_LIMIT，0=不限]: " connections || return 0
+                printf '\n'
                 idle="$DEFAULT_IDLE_TIMEOUT"
                 if [ -f "$CONFIG_FILE" ]; then
                     idle=$(jq -r --arg port "$port" --argjson idle "$DEFAULT_IDLE_TIMEOUT" '.ports[$port].idle_timeout // $idle' "$CONFIG_FILE")
                 fi
                 if ! validate_port "$port" || ! validate_limit "$limit" || ! validate_limit "$connections"; then
                     echo -e "${RED}端口或上限无效。${NC}"
-                elif ! read_configured_policies || ! interactive_confirm_current_ssh "$port" ""; then
+                elif ! read_configured_policies || ! interactive_confirm_current_ssh "$port" ''; then
                     echo -e "${YELLOW}操作已取消。${NC}"
                 elif init_config && update_config_and_apply ".ports[\$port] = {max_ips: \$limit, max_connections: \$connections, idle_timeout: \$idle}" \
                     "$SSH_CONFIRMATION_TOKEN" --arg port "$port" --argjson limit "$limit" \
@@ -1555,12 +1820,13 @@ interactive_menu() {
                 fi
                 ;;
             2)
-                read -r -p "要删除限制的 TCP 端口: " port || return 0
+                read -r -p '要删除限制的 TCP 端口: ' port || return 0
+                printf '\n'
                 if ! validate_port "$port"; then
                     echo -e "${RED}端口无效。${NC}"
                 elif [ ! -f "$CONFIG_FILE" ]; then
-                    echo "尚未设置任何限制"
-                elif ! load_policies || ! interactive_confirm_current_ssh "" "$port"; then
+                    echo '尚未设置任何限制'
+                elif ! load_policies || ! interactive_confirm_current_ssh '' "$port"; then
                     echo -e "${YELLOW}操作已取消。${NC}"
                 elif update_config_and_apply "del(.ports[\$port])" \
                     "$SSH_CONFIRMATION_TOKEN" --arg port "$port"; then
@@ -1570,7 +1836,7 @@ interactive_menu() {
                 fi
                 ;;
             3)
-                if ! read_configured_policies || ! interactive_confirm_current_ssh "" ""; then
+                if ! read_configured_policies || ! interactive_confirm_current_ssh '' ''; then
                     echo -e "${YELLOW}操作已取消。${NC}"
                 elif apply_if_configured "$SSH_CONFIRMATION_TOKEN" && self_check; then
                     echo -e "${GREEN}自检/重建完成。${NC}"
@@ -1580,11 +1846,13 @@ interactive_menu() {
                 ;;
             4) uninstall_feature ;;
             5) show_guard_logs ;;
+            6) guard_ui_details ;;
             0) return 0 ;;
             *) echo -e "${RED}无效选择。${NC}" ;;
         esac
         echo
-        read -r -p "按回车继续..." || return 0
+        read -r -p '按回车继续...' || return 0
+        printf '\n'
     done
 }
 
