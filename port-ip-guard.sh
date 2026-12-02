@@ -1388,7 +1388,7 @@ guard_status_json() {
 guard_status_text() {
     local data
     data=$(guard_status_json) || return 1
-    echo '在线 IP / 并发连接限制（测试中）'
+    echo '在线 IP / 并发连接限制'
     if ! command_exists jq; then echo '状态未知：缺少 jq'; return 0; fi
     jq -r '
         "服务：\(.service)；队列：\(.queue)；准入引擎：\(if .engine_live then "运行中" else "未运行或状态未通过核验" end)",
@@ -1409,7 +1409,7 @@ read_configured_policies() {
 
 show_status() {
     read_configured_policies || return 1
-    echo -e "${BLUE}=== 在线 IP / 并发连接限制（测试中） ===${NC}"
+    echo -e "${BLUE}=== 在线 IP / 并发连接限制 ===${NC}"
     echo "口径: 每个本机 TCP 服务端口，IPv4/IPv6 合计；每项 0 表示不限。"
     echo "仅保护本机 INPUT；首个 SYN 直接准入，已有活跃连接保留。"
     echo "连接关闭后按快照回收（默认每 ${RECONCILE_SECONDS} 秒）；空闲 IP 名额可让给新来源。"
@@ -1581,13 +1581,7 @@ guard_ui_rule() {
 }
 
 guard_ui_title() {
-    local title="$1" tag="${2:-}" max
-    max=$(( $(guard_ui_columns) - 2 ))
-    printf '\n %b%s%b' "$BOLD_CYAN" "$title" "$NC"
-    if [ -n "$tag" ] && [ "$(guard_ui_width "$title · $tag")" -le "$max" ]; then
-        printf ' %b·%b %s' "$DIM" "$NC" "$tag"
-    fi
-    printf '\n'
+    printf '\n %b%s%b\n' "$BOLD_CYAN" "$1" "$NC"
     guard_ui_rule
 }
 
@@ -1699,7 +1693,7 @@ guard_ui_menu() {
     local data configured live columns port max_ips max_connections idle ips connections ip_cell connection_cell state
     data=$(guard_status_json) || return 1
     columns=$(guard_ui_columns)
-    guard_ui_title '在线 IP / 并发连接限制' '测试中'
+    guard_ui_title '在线 IP / 并发连接限制'
     configured=$(jq '.ports|length' <<< "$data")
     if [ "$configured" -eq 0 ]; then
         printf '○ 尚未设置任何限制\n'

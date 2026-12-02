@@ -5,7 +5,8 @@
 Per-port traffic accounting, quotas, expiry blocking and bandwidth limiting for Linux servers. A single Bash script built on nftables and tc.
 
 - Upstream: <https://github.com/zywe03/realm-xwPF> (`port-traffic-dog.sh` and `notifications/`)
-- 2.3.0: host NIC usage is now recorded per day and summed over a billing cycle. Set the reset day and retention from menu 4 (enter `n`) or with `dog machine`. After an upgrade, NIC records start at the first collection.
+- 2.4.0 adds multiple Telegram recipients, per-recipient quota warning retries, and read-only IP Guard status and port details. Editing a quota to an equivalent byte count keeps its warning history.
+- 2.3.0 records host NIC usage per day and sums it over a billing cycle. Set the reset day and retention from menu 4 (enter `n`) or with `dog machine`. When upgrading from an earlier version, NIC records start at the first collection.
 - 2.2.0: safer update rollback and counter backups, better narrow-terminal and error-state display, a read-only `dog status --json`, 80%/90% quota warnings, and a crontab lock shared with TrafficCop Lite 2.1.
 - 2.0 is a core rewrite: monitors have stable IDs, so **ports can be added to or removed from an existing monitor without losing traffic**. Upgrading in place from 1.5.x migrates counters, quotas and settings.
 - 2.1: redesigned interface (two grouped menu columns, monitor tables aligned by display width, consistent sub-menus) and **per-monitor notification switches** (see "6) Notifications").
@@ -43,9 +44,9 @@ wget -O alpine-port-traffic-dog-preinstall.sh https://raw.githubusercontent.com/
 sh alpine-port-traffic-dog-preinstall.sh
 ```
 
-## 2) Upgrade to 2.3.0
+## 2) Upgrade to 2.4.0
 
-Upgrades from 1.5.23, 2.0.0, 2.1.0 and 2.2.0 are tested. Custom builds older than 1.5.x should upgrade to 1.5.23 first.
+Upgrades from 1.5.23, 2.0.0, 2.1.0, 2.2.0 and 2.3.0 are tested. Custom builds older than 1.5.x should upgrade to 1.5.23 first.
 
 1. Use the update menu of the installed version or `dog --update`. The new script then runs migration and restores rules. `telegram.sh` and `wecom.sh` exist only for the 1.5.x updater's checks; 2.x uses built-in notifications.
 2. Or run `migrate-to-custom.sh`, which also supports the original upstream 1.4.x/1.5.x:
@@ -78,6 +79,7 @@ dog status                            print the status report (same as notificat
 dog status --json                     read-only JSON of monitors, rule health and host NIC usage
 dog machine [--json]                  current NIC billing cycle, usage, earliest record
 dog machine --reset-day 15 --keep-days 400 [--yes]  set NIC reset day and shared retention
+dog telegram --chat-ids '123456,-100123456,@example_channel'  set Telegram recipients
 dog add 8080                          one port
 dog add 80,443 --remark web           one monitor with several ports
 dog add "80;443"                      two monitors
@@ -104,13 +106,21 @@ Each monitor has `id`, `ports`, `remark`, `billing_mode`, `in_bytes`, `out_bytes
 
 The menu has two numbered columns. Left, "Monitors": 1 add, 2 change ports, 3 delete, 4 quota and reset, 5 bandwidth limit, 6 expiry, 7 billing and remark, 8 reset now, 9 notifications. Right, "Maintenance": 10 self-check/repair, 11 TC conflicts, 12 IP Guard, 13 dependencies, 14 import/export, 15 audit log, 16 update, 17 uninstall (same numbers as 2.0). When the terminal is too narrow for two columns it switches to one. The monitor table shows usage bars on wide terminals, only percentages when narrower, and two lines per monitor when narrower still.
 
+### Telegram recipients
+
+Enter comma- or space-separated Chat IDs in the notification menu, or run `dog telegram --chat-ids '123456,-100123456,@example_channel'`. The list holds up to 10 numeric IDs (including negative group IDs) or `@channel` names. Duplicate entries keep their first position. Pressing Enter in the menu keeps the current list, and the menu masks each entry. Configure the bot token in the menu.
+
+`notifications.telegram.chat_ids` stores the list, and `chat_id` stores its first entry. Old configs without the list still use `chat_id`. After a downgrade to 2.3 or earlier, only the first recipient receives messages. The list is included in config export, import and update backups and rollback.
+
+Dog sends the same status report to each recipient and records each result. Quota warnings retry only failed deliveries. On upgrade, previous channel-wide claims are carried over to the recipients configured at that time. New recipients start with levels already reached in the current cycle recorded, and removed recipients' warning entries are cleared. If Telegram upgrades a group to a supergroup, Dog replaces its ID and moves its warning entries. A list change that adds recipients requires a readable quota snapshot to save.
+
 ### Host NIC billing cycle
 
 Host NIC usage is the raw inbound and outbound delta of all physical interfaces, recorded per day (Beijing time) in `machine_traffic.json`. By default a cycle starts on the 1st of each month. To match your provider's billing day, enter `n` in menu 4 (works with no monitors) or run `dog machine --reset-day 15 --keep-days 400`. The reset day is 1–31; short months use their last day. Changing the day re-sums existing daily records. The main screen shows the cycle start and monthly reset day, and notes "records since MM-DD" when records begin later than the cycle start.
 
 Retention can be 31–3650 days (default 400) and applies to both monitor and NIC daily stats. If an old config sets 1–30, NIC records keep at least 31 days and monitors keep the configured value. Values above 3650 set by hand are treated as 3650 for NIC display and collection; monitors use the configured value. Pressing Enter in the menu keeps the current value. Before install or migration, setting values asks you to run `dog` first; querying reads the default NIC settings.
 
-On upgrade the old `.monthly` data is kept. The first collection only records a baseline; later deltas go into daily records. Usage for the upgrade cycle may be low, and the record start is shown when it is later than the cycle start. Export includes the reset day and retention. Update backups and rollback include the whole NIC file.
+When upgrading from a version without daily records, Dog keeps the old `.monthly` data. The first collection records a baseline, and later deltas go into daily records. Usage for that first cycle may be low, and the record start is shown when it is later than the cycle start. An upgrade from 2.3.0 keeps existing daily records. Export includes the reset day and retention. Update backups and rollback include the whole NIC file.
 
 The `machine` object in `dog status --json` equals `dog machine --json`. `period_start` and `next_reset` give the cycle start and next reset date; `reset_day` and `keep_days` give the settings. `rx` and `tx` are raw inbound and outbound bytes for the cycle, `earliest` is the earliest record date, and `complete` means that date is not later than the cycle start. With no usable records the settings are still given, `available` and `complete` are `false`, and `rx`, `tx` and `earliest` are `null`. When daily records are an empty object, `available` is `true`, bytes are 0 and `earliest` is `null`. Queries only read existing files.
 
@@ -153,9 +163,9 @@ Menu 9 configures Telegram (official or a custom HTTPS endpoint; HTTP only on lo
 
 Per-monitor switches (2.1): in menu 9, "select monitors to report", toggle by number (several at once; `a` for all, `n` for none), or run `dog edit m2 --notify off`. A disabled monitor is left out of reports, the monitor count and the cycle total; its missing counters do not trigger alerts either. If every monitor is disabled nothing is sent (no empty report); `notification.log` records "status report not sent". A monitor split off inherits the switch; a merge keeps the target's setting. The field is `.monitors.<id>.notify` (default true); 2.0.0 ignores it, which means all monitors are reported after a downgrade.
 
-Quota warnings are on by default. In each billing cycle Dog sends one message per enabled channel at 80% and at 90%. A failed channel retries on the next cron run; levels are recalculated after a traffic reset. Toggle "quota warnings" in menu 9; `notify=false` on a monitor also turns off its warnings. When upgrading from 2.0 or 2.1, levels already reached are recorded from the restored usage so they are not sent late. If the process is killed after recording a level but before sending, that channel skips the level for the cycle.
+Quota warnings are on by default. In each billing cycle Dog sends one message to each Telegram recipient and to WeCom if enabled at 80% and at 90%. Only failed deliveries are retried on the next cron run. Traffic resets recalculate the levels, and equivalent quota edits (such as `1GB` to `1024MB`) keep recorded levels. Toggle quota warnings in menu 9. Setting `notify=false` on a monitor also turns off its warnings. When upgrading from 2.0 or 2.1, Dog records levels already reached using the restored usage. If the process is killed after claiming a delivery and before completing it, that delivery is skipped for the rest of the cycle.
 
-## 7) IP Guard (online IP / concurrent connection limits, experimental)
+## 7) IP Guard (online IP / concurrent connection limits)
 
 Menu 12 manages the separate component `/etc/port-traffic-dog/port-ip-guard.sh`. It limits online IPs and concurrent connections per local TCP service port (IPv4 and IPv6 combined; `0` means unlimited). New SYNs are admitted one at a time through NFQUEUE (default queue `47683`); over the limit, new connections are refused and existing ones are kept. If the consumer is unavailable or the queue is full, packets are accepted. It needs Python 3 and `libnetfilter-queue1`, and uses its own nft table and the systemd service `port-traffic-dog-ip-guard.service`. UDP is not counted and FORWARD/DNAT traffic is not covered. Example config:
 
@@ -163,6 +173,23 @@ Menu 12 manages the separate component `/etc/port-traffic-dog/port-ip-guard.sh`.
 {"schema": "port-traffic-dog-ip-guard-v1",
  "ports": {"8443": {"max_ips": 2, "max_connections": 20, "idle_timeout": 300}}}
 ```
+
+The component provides read-only status, limits and log queries. These commands leave configuration and services untouched.
+
+```bash
+sudo bash /etc/port-traffic-dog/port-ip-guard.sh --status
+sudo bash /etc/port-traffic-dog/port-ip-guard.sh --status --json
+sudo bash /etc/port-traffic-dog/port-ip-guard.sh --list
+sudo bash /etc/port-traffic-dog/port-ip-guard.sh --logs
+```
+
+Viewing the component's own menu leaves its config untouched. An unconfigured component reports that no limits are set. The log view skips malformed lines. EOF cancels the current operation, and limiting the current SSH port requires two confirmations.
+
+Deleting the last effective policy stops and disables the service and removes its rules. Adding a policy again reinstalls the service and checks the rules. Uninstall removes the component's own config, state, lock, logs and rotations, service and installed script. It preserves the main Dog config and other logs. Removal proceeds once the service has stopped and its lock can be acquired. Menu 12 can reinstall the component.
+
+Status JSON includes `installed`, `service` (`active`, `inactive`, `absent` or `unknown`), `engine_live`, `queue`, `started_at`, `rejected_total`, `last_reject` and the limits and usage for each port. Runtime data is verified against the PID, queue, config hash and freshness. Unavailable runtime fields are `null`, and readable limits are still reported. Invalid arguments exit 2. Unavailable status still returns an object and exits 0.
+
+Reject totals and the latest rejection cover the current service run and reset when it restarts. Private state stores up to 50 sources per port in descending connection-count order, including idle sources. Public JSON omits source IPs. The interactive menu fits the terminal width, and option 6 shows the local source list and indicates when it was truncated.
 
 ## 8) Files
 
@@ -200,11 +227,12 @@ Sources are in `src/` (concatenated in numeric order); `port-traffic-dog.sh` is 
 tools/build.sh
 bash tests/v2/unit.sh                 # pure functions
 bash tests/v2/machine-2.3.sh          # NIC collection, cycles, read-only CLI and menu (command stubs)
+bash tests/v2/telegram-multi.sh       # multiple recipients, per-recipient warnings and legacy configs (command stubs)
 sudo bash tests/v2/core.sh            # real nft inside unshare -n
-sudo bash tests/v2/upgrade-1.5.sh     # updates and migrations from 1.5.23, 2.0.0, 2.1.0, 2.2.0 in a private mount
+sudo bash tests/v2/upgrade-1.5.sh     # private-mount upgrades and migrations from 1.5.23 and 2.0.0 through 2.3.0
 bash tests/logging.sh; python3 tests/dependencies.py; python3 tests/menu-layout.py; bash tests/ip-guard-regression.sh
 ```
 
 Real TC tests load global kernel modules (ifb, sch_htb…), so run them only on disposable test machines. The entry point is TrafficCop Lite's `tests/integration-netns.sh` (`DOG_SCRIPT=…/port-traffic-dog.sh`).
 
-To release, run `tools/release.sh v2.3.0` to produce `dist/port-traffic-dog.sh`, `dist/port-ip-guard.sh` and `dist/SHA256SUMS`, then upload with `gh release create v2.3.0 dist/*`. `--update` and `migrate-to-custom.sh` only accept Release assets matching `SHA256SUMS`.
+To release, run `tools/release.sh v2.4.0` to produce `dist/port-traffic-dog.sh`, `dist/port-ip-guard.sh` and `dist/SHA256SUMS`, then upload with `gh release create v2.4.0 dist/*`. `--update` and `migrate-to-custom.sh` only accept Release assets matching `SHA256SUMS`.

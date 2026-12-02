@@ -21,7 +21,7 @@ unset _ptd_locale
 # 北京时间使用固定偏移，不依赖 tzdata（缺 tzdata 时 Asia/Shanghai 会静默退回 UTC）。
 readonly DOG_TZ="CST-8"
 
-readonly SCRIPT_VERSION="2.3.0"
+readonly SCRIPT_VERSION="2.4.0"
 readonly SCRIPT_NAME="端口流量狗"
 readonly CONFIG_SCHEMA=2
 _ptd_self=$(realpath "$0" 2>/dev/null || printf '%s' "$0")
@@ -6205,7 +6205,7 @@ teardown_runtime() {
 readonly -a MAIN_MENU_LABELS=(
     '添加监控项' '修改端口（加/减/替换/拆分/合并）' '删除监控项' '配额与自动重置' '带宽限制'
     '服务到期' '计费模式与备注' '立即重置流量' '通知管理'
-    '系统自检/修复' 'TC 冲突处理/自动恢复' '在线 IP / 并发限制（测试中）' '依赖检测/安装/卸载'
+    '系统自检/修复' 'TC 冲突处理/自动恢复' '在线 IP / 并发限制' '依赖检测/安装/卸载'
     '配置导出/导入' '查看日志' '更新脚本' '卸载'
 )
 # 两列即两组：左列“监控项”1–9，右列“系统维护”10–17；编号先竖排左列、再竖排右列。

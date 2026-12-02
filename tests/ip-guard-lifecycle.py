@@ -263,8 +263,12 @@ else:
                             '{"time":"t2","event":"last"}')
         before = self.snapshot()
         self.assertEqual(self.run_entry('--logs').stdout.splitlines(), ['t1 first', 't2 last'])
-        self.assertIn(PORT, self.run_entry('--list').stdout)
-        self.assertIn(PORT, self.run_entry('--status').stdout)
+        listing = self.run_entry('--list').stdout
+        status = self.run_entry('--status').stdout
+        self.assertIn(PORT, listing)
+        self.assertIn(PORT, status)
+        self.assertEqual(listing.splitlines()[0], '=== 在线 IP / 并发连接限制 ===')
+        self.assertEqual(status.splitlines()[0], '在线 IP / 并发连接限制')
         self.run_entry(keys='0\n')
         self.assertEqual(before, self.snapshot())
 

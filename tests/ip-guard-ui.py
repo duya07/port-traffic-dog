@@ -142,7 +142,7 @@ class GuardUI(unittest.TestCase):
                     self.assertNotRegex(text, r'1\. .*4\. ')
         self.assertEqual(before, self.base.snapshot())
 
-    def test_title_matches_dog_and_omits_tag_when_space_runs_out(self):
+    def test_title_matches_dog_at_all_widths(self):
         title = '在线 IP / 并发连接限制'
         for columns in (80, 60, 40, 27):
             with self.subTest(columns=columns):
@@ -150,15 +150,9 @@ class GuardUI(unittest.TestCase):
                 all_lines = output.splitlines()
                 index = next(index for index, line in enumerate(all_lines) if title in line)
                 lines = all_lines[index:index + 2]
-                visible = ' ' + title
-                styled = ' \x1b[1;36m' + title + '\x1b[0m'
-                if columns >= 40:
-                    visible += ' · 测试中'
-                    styled += ' \x1b[2m·\x1b[0m 测试中'
-                self.assertEqual(lines[0], styled)
-                self.assertEqual(plain(lines[0]), visible)
+                self.assertEqual(lines[0], ' \x1b[1;36m' + title + '\x1b[0m')
                 self.assertEqual(lines[1], ' \x1b[2m' + '─' * min(columns - 2, 76) + '\x1b[0m')
-                self.assertEqual(output.count('测试中'), int(columns >= 40))
+                self.assertNotIn('测试中', output)
                 self.assert_width('\n'.join(lines), columns)
 
     def test_wrapped_rejection_summary_keeps_indent(self):
@@ -329,7 +323,8 @@ class GuardUI(unittest.TestCase):
         self.assertNotIn('\x1b[', output)
         component = output.split('请选择 [0-17]:', 1)[1].split('6. 端口详情', 1)[0]
         self.assertEqual(component.count('在线 IP / 并发连接限制'), 1, component)
-        self.assertIn(' 在线 IP / 并发连接限制 · 测试中\n', component)
+        self.assertIn(' 在线 IP / 并发连接限制\n', component)
+        self.assertNotIn('测试中', output)
         self.assertNotIn('NAT', output)
         self.assertNotIn('FORWARD', output)
         self.assertNotIn('不建议', output)

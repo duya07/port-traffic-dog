@@ -143,6 +143,7 @@ def first_screen(text):
 
 
 def check_main_menu(screen, label):
+    assert any(re.search(r'\b12\. 在线 IP / 并发限制\s*$', line) for line in screen), (label, screen)
     start = next(i for i, line in enumerate(screen) if line.strip().startswith('监控项'))
     numbered = [[int(n) for n in re.findall(r'(\d+)\. ', line)] for line in screen[start:-1]]
     numbered = [nums for nums in numbered if nums]

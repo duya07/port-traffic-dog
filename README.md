@@ -5,7 +5,8 @@
 端口流量监控、配额、到期封锁与限速脚本（单文件 Bash，基于 nftables + tc）。
 
 - 上游来源：<https://github.com/zywe03/realm-xwPF>（`port-traffic-dog.sh` 与 `notifications/`）
-- 2.3.0 本机网卡按每日记录和账单日计算用量，可在菜单 4 输入 `n` 或用 `dog machine` 设置重置日与保存天数；升级后的网卡记录从首次采集时开始。
+- 2.4.0 支持多个 Telegram 接收者和按人补发配额告警。等字节的配额改写保留已发档位。IP Guard 新增准入统计、只读状态与端口详情。
+- 2.3.0 本机网卡按每日记录和账单日计算用量，可在菜单 4 输入 `n` 或用 `dog machine` 设置重置日与保存天数。从更早的版本升级时，网卡日记录从首次采集开始。
 - 2.2.0 加强升级回滚和计数灾备，改善窄屏和异常状态显示，加入只读 `dog status --json`、80%/90% 配额提前告警，以及与 TrafficCop Lite 2.1 共用的定时任务锁。
 - 2.0 是一次核心重写：监控项改用稳定 ID，**已有监控项可以直接增删端口而不丢流量**；从 1.5.x 原地升级会无损迁移计数、配额与设置。
 - 2.1：界面重排（主菜单两组竖排编号、监控项表格按显示宽度对齐、子菜单统一样式），可以**按监控项关闭推送**（见“6) 通知”）。
@@ -41,9 +42,9 @@ wget -O alpine-port-traffic-dog-preinstall.sh https://raw.githubusercontent.com/
 sh alpine-port-traffic-dog-preinstall.sh
 ```
 
-## 2) 升级到 2.3.0
+## 2) 升级到 2.4.0
 
-已验证从 1.5.23、2.0.0、2.1.0 和 2.2.0 升级。自定义版早于 1.5.x 时，请先升到 1.5.23。
+已验证从 1.5.23、2.0.0、2.1.0、2.2.0 和 2.3.0 升级。自定义版早于 1.5.x 时，请先升到 1.5.23。
 
 1. 用已安装版本的更新菜单或 `dog --update` 安装新脚本，再由新版执行迁移与恢复。`telegram.sh` 和 `wecom.sh` 供 1.5.x 更新器检查，2.x 使用内置通知。
 2. 运行 `migrate-to-custom.sh`。此入口也支持旧版上游 1.4.x/1.5.x。
@@ -117,7 +118,7 @@ dog edit m1 --notify off              不出现在状态推送中（默认 on；
 
 保存天数可设为 31–3650，默认 400，同时用于监控项和网卡的日统计。旧配置设为 1–30 时，网卡至少保留 31 天，监控项沿用原值。手工配置大于 3650 时，网卡展示与采集都按 3650 处理，监控项沿用配置值。菜单回车保留原值。尚未安装或迁移时，设置请求会提示先运行 `dog`，查询可读取默认网卡配置。
 
-升级时保留旧 `.monthly`，首次采集只建立读数基准，此后的增量进入每日记录。升级当期用量可能偏少，最早记录日晚于周期起点时会标明起点。修改重置日会使用已有日记录重新计算。导出包含配置中的重置日和保存天数。更新备份与回滚包含整个网卡文件。
+从没有日记录的旧版本升级时保留旧 `.monthly`。首次采集建立读数基准，此后的增量进入每日记录。升级当期用量可能偏少，最早记录日晚于周期起点时会标明起点。2.3.0 已有的网卡日记录会保留。修改重置日会使用已有日记录重新计算。导出包含配置中的重置日和保存天数。更新备份与回滚包含整个网卡文件。
 
 `dog machine --json` 与 `dog status --json` 中的 `machine` 对象相等。`period_start` 和 `next_reset` 分别给出周期起始日和下次重置日，`reset_day` 与 `keep_days` 给出重置日和保存天数。`rx`、`tx` 是周期原始入出字节，`earliest` 是最早记录日，`complete` 表示该日不晚于周期起点。没有可用记录时仍给出配置字段，`available` 和 `complete` 均为 `false`，`rx`、`tx` 和 `earliest` 均为 `null`。每日记录为空对象时，`available` 为 `true`，字节为 0，`earliest` 为 `null`。查询只读取已有文件。
 
@@ -160,9 +161,9 @@ dog edit m1 --notify off              不出现在状态推送中（默认 on；
 
 按监控项开关推送（2.1）：菜单 9 →“选择推送的监控项”勾选（输入序号切换，可一次输入多个；`a` 全部推送、`n` 全部不推送），或 `dog edit m2 --notify off`。关闭的监控项不出现在推送里，报告头的“监控项 N 个”和周期总流量也不计入，接收方看不到它；它的计数器缺失也不会触发告警。所有监控项都关闭时不发送（不发空报告），只在 `notification.log` 记一条“状态报告未发送”。拆分出的新监控项继承原项的推送开关；合并以目标项为准。配置字段为 `.monitors.<id>.notify`（缺省为 true）；降级回 2.0.0 时该字段被忽略，即恢复全部推送。
 
-配额提前告警默认开启。每个计费周期达到 80% 和 90% 时，Dog 向每个已启用的渠道各推送一次。失败的渠道在下轮定时任务重试，流量重置后重新计算档位。可以在菜单 9 的「配额提前告警」切换；单项 `notify=false` 同时关闭该项的提前告警。从 2.0 或 2.1 升级时，Dog 会根据恢复后的用量登记已经达到的档位，避免补发。如果进程在登记档位后、发送完成前被终止，该渠道在本周期内会跳过该档位。
+配额提前告警默认开启。每个计费周期达到 80% 和 90% 时，Dog 向每位启用的 Telegram 接收者和已启用的企业微信各推送一次。下轮任务只重试失败的发送。流量重置后重新计算档位，等字节的配额改写（如 `1GB` 改成 `1024MB`）保留原档位。可以在菜单 9 的「配额提前告警」切换，单项 `notify=false` 会同时关闭该项的提前告警。从 2.0 或 2.1 升级时，Dog 会根据恢复后的用量登记已达到的档位，避免补发。如果进程在认领后、发送完成前被终止，已认领的发送在本周期内会跳过该档位。
 
-## 7) IP Guard（在线 IP / 并发连接限制，测试中）
+## 7) IP Guard（在线 IP / 并发连接限制）
 
 菜单 12 管理独立组件 `/etc/port-traffic-dog/port-ip-guard.sh`：按本机 TCP 服务端口限制在线 IP 数和并发连接数（IPv4/IPv6 合计，`0` 为不限）。新 SYN 经 NFQUEUE（默认队列 `47683`）串行准入，超限拒绝新连接、不断开已有连接；消费者不可用或队列满时放行。需要 Python 3 与 `libnetfilter-queue1`，使用独立 nft 表与 systemd 服务 `port-traffic-dog-ip-guard.service`。不统计 UDP，不保护 FORWARD/DNAT 流量。配置示例：
 
@@ -225,11 +226,12 @@ sudo crontab -l | grep -E 'port-traffic-dog' || echo "cron 已清理"
 tools/build.sh
 bash tests/v2/unit.sh                 # 纯函数
 bash tests/v2/machine-2.3.sh          # 网卡采集、周期、只读 CLI 与菜单（外部命令桩）
+bash tests/v2/telegram-multi.sh       # 多接收者、逐人告警与兼容旧配置（外部命令桩）
 sudo bash tests/v2/core.sh            # unshare -n 中跑真实 nft
-sudo bash tests/v2/upgrade-1.5.sh     # 私有挂载中验证 1.5.23、2.0.0、2.1.0、2.2.0 更新与迁移
+sudo bash tests/v2/upgrade-1.5.sh     # 私有挂载中验证 1.5.23、2.0.0、2.1.0、2.2.0、2.3.0 更新与迁移
 bash tests/logging.sh; python3 tests/dependencies.py; python3 tests/menu-layout.py; bash tests/ip-guard-regression.sh
 ```
 
 真实 TC 测试（会让内核加载 ifb/sch_htb 等全局模块）只在可丢弃的测试机上跑，入口在 TrafficCop Lite 的 `tests/integration-netns.sh`（`DOG_SCRIPT=…/port-traffic-dog.sh`）。
 
-发布时运行 `tools/release.sh v2.3.0` 生成 `dist/port-traffic-dog.sh`、`dist/port-ip-guard.sh`、`dist/SHA256SUMS`，再用 `gh release create v2.3.0 dist/*` 上传。`--update` 与 `migrate-to-custom.sh` 只接受与 `SHA256SUMS` 一致的 Release 资产。
+发布时运行 `tools/release.sh v2.4.0` 生成 `dist/port-traffic-dog.sh`、`dist/port-ip-guard.sh`、`dist/SHA256SUMS`，再用 `gh release create v2.4.0 dist/*` 上传。`--update` 与 `migrate-to-custom.sh` 只接受与 `SHA256SUMS` 一致的 Release 资产。
