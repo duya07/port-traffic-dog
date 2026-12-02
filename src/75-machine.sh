@@ -36,6 +36,7 @@ machine_keep_days() {
     local days
     days=$(stats_retention_days) || return 1
     [ "$days" -ge 31 ] || days=31
+    [ "$days" -le 3650 ] || days=3650
     printf '%s\n' "$days"
 }
 
@@ -43,13 +44,21 @@ machine_keep_days() {
 machine_read_data() {
     jq -ces '
         def bytes_ok: type == "number" and . >= 0 and floor == .;
+        def date_key_ok:
+          if test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$") then
+            (.[0:4] | tonumber) as $yr | (.[5:7] | tonumber) as $mo | (.[8:10] | tonumber) as $dy |
+            if $mo < 1 or $mo > 12 then false else
+              [31,(if ($yr % 400 == 0 or ($yr % 4 == 0 and $yr % 100 != 0)) then 29 else 28 end),31,30,31,30,31,31,30,31,30,31][$mo - 1] as $days |
+              $dy >= 1 and $dy <= $days
+            end
+          else false end;
         def iface_ok: type == "object" and (.rx_bytes | bytes_ok) and (.tx_bytes | bytes_ok);
         def raw_ok: type == "object" and (.boot_id | type) == "string" and
           (.ifaces | type) == "object" and all(.ifaces[]; iface_ok);
         select(length == 1) | .[0] |
         select(type == "object" and (.daily == null or
-          ((.daily | type) == "object" and all(.daily[];
-            type == "object" and (.rx | bytes_ok) and (.tx | bytes_ok)))) and
+          ((.daily | type) == "object" and all(.daily | to_entries[]; (.key | date_key_ok) and
+                (.value | type == "object" and (.rx | bytes_ok) and (.tx | bytes_ok))))) and
           ((has("lifetime_raw") | not) or (.lifetime_raw | raw_ok)))' "$MACHINE_TRAFFIC_FILE" 2>/dev/null
 }
 

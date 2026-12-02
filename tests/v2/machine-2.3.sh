@@ -3,7 +3,7 @@
 # shellcheck disable=SC1090
 set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-CASES=(period-dates daily-accumulate period-rollover reset-day-recompute incomplete-records retention-floor retention-config first-sample empty-daily boot-and-rollback legacy-upgrade null-daily physical-only write-failure corrupt-recover corrupt-read new-interface corrupt-daily-entry corrupt-raw-state empty-daily-no-baseline reset-day-default config-validation cli-config cli-invalid cli-json cli-unavailable cli-empty-daily cli-defaults cli-text cli-hint cli-write-failure cli-first-save dashboard-unavailable)
+CASES=(period-dates daily-accumulate period-rollover reset-day-recompute incomplete-records retention-floor retention-config first-sample empty-daily boot-and-rollback legacy-upgrade null-daily physical-only write-failure corrupt-recover corrupt-read new-interface corrupt-daily-entry corrupt-raw-state empty-daily-no-baseline reset-day-default config-validation cli-config cli-invalid cli-json cli-unavailable cli-empty-daily cli-defaults cli-text cli-hint cli-write-failure cli-first-save dashboard-unavailable corrupt-daily-key-read corrupt-daily-key retention-ceiling-read retention-ceiling-collect)
 if [ "${1:-}" != --case ]; then
     failures=0
     for name in "${CASES[@]}"; do
@@ -141,6 +141,41 @@ EOF
         summary | jq -e '.complete==false and .earliest=="2026-12-02" and .period_start=="2026-12-01" and .rx==60' >/dev/null
         TEST_MACHINE_TODAY=2027-01-01
         summary | jq -e '.complete==true and .period_start=="2027-01-01" and .rx==0' >/dev/null ;;
+    retention-ceiling-read)
+        allow_status_reads
+        flock() { printf 'unexpected flock\n' >> "$T/unexpected"; return 99; }
+        for keep in 3651 999999; do
+            jq --argjson keep "$keep" '.global.data_retention_days=$keep' "$CONFIG_FILE" > "$T/new"; mv "$T/new" "$CONFIG_FILE"
+            validate_config_file "$CONFIG_FILE"
+            [ "$(stats_retention_days)" = "$keep" ]
+            printf 'unbounded-config-valid-control: %s accepted\n' "$keep"
+            before=$(config_snapshot)
+            main machine --json >"$T/machine" 2>"$T/err"
+            [ ! -s "$T/err" ]
+            jq -e '.keep_days==3650' "$T/machine" >/dev/null
+            main status --json >"$T/status" 2>"$T/err"
+            [ ! -s "$T/err" ]
+            [ "$(jq -cS . "$T/machine")" = "$(jq -cS .machine "$T/status")" ]
+            [ "$(config_snapshot)" = "$before" ]
+        done ;;
+    retention-ceiling-collect)
+        config_update '.global.data_retention_days=3650'
+        seed; netdev 1050 2060 110 220; collect_machine_traffic
+        jq -e '.daily["2026-12-02"]=={rx:60,tx:80}' "$MACHINE_TRAFFIC_FILE" >/dev/null
+        printf 'retention-3650-collect-control: PASS\n'
+        config_update '.global.data_retention_days=999999'
+        validate_config_file "$CONFIG_FILE"
+        before=$(sha256sum "$CONFIG_FILE")
+        cutoff=$(add_days_to_date 2026-12-02 -3650)
+        seed
+        jq --arg cutoff "$cutoff" '.daily={($cutoff):{rx:1,tx:1},"2010-01-01":{rx:2,tx:2}}' "$MACHINE_TRAFFIC_FILE" > "$T/new"; mv "$T/new" "$MACHINE_TRAFFIC_FILE"
+        netdev 1050 2060 110 220; collect_machine_traffic
+        jq -e --arg cutoff "$cutoff" '.daily["2026-12-02"]=={rx:60,tx:80} and (.daily|has("2010-01-01")|not) and .daily[$cutoff]=={rx:1,tx:1}' "$MACHINE_TRAFFIC_FILE" >/dev/null
+        summary | jq -e '.keep_days==3650 and .available==true and .rx==60 and .tx==80' >/dev/null
+        netdev 1080 2100 130 250; collect_machine_traffic
+        jq -e '.daily["2026-12-02"]=={rx:110,tx:150}' "$MACHINE_TRAFFIC_FILE" >/dev/null
+        [ "$(sha256sum "$CONFIG_FILE")" = "$before" ]
+        [ "$(stats_retention_days)" = 999999 ] ;;
     retention-floor)
         config_update '.global.data_retention_days=2'
         seed
@@ -439,6 +474,47 @@ EOF
         jq -e '.available==false and .reset_day==1 and .keep_days==400 and .rx==null and .tx==null' "$T/result" >/dev/null
         [ ! -e "$CONFIG_DIR" ]
         [ ! -s "$T/unexpected" ] ;;
+    corrupt-daily-key-read)
+        flock() { printf 'unexpected flock\n' >> "$T/unexpected"; return 99; }
+        allow_status_reads
+        for key in not-a-date 2026-13-01 2026-00-10 2026-02-30 2026-02-29 1900-02-29 2100-02-29 2026-04-31 2026-12-00 2026-12-32 2026-2-02 26-12-02 2026-12-02suffix ''; do
+            seed
+            jq --arg key "$key" '.daily={($key):{rx:5,tx:6}}' "$MACHINE_TRAFFIC_FILE" > "$T/new"; mv "$T/new" "$MACHINE_TRAFFIC_FILE"
+            before=$(config_snapshot)
+            main machine --json >"$T/machine" 2>"$T/err"
+            [ ! -s "$T/err" ]
+            jq -e '.available==false and .rx==null and .tx==null and .earliest==null and .complete==false' "$T/machine" >/dev/null
+            main status --json >"$T/status" 2>"$T/err"
+            [ ! -s "$T/err" ]
+            [ "$(jq -cS . "$T/machine")" = "$(jq -cS .machine "$T/status")" ]
+            [ "$(config_snapshot)" = "$before" ]
+        done ;;
+    corrupt-daily-key)
+        shopt -s nullglob
+        seed
+        jq '.lifetime_raw.ifaces={} | .daily={"1900-02-28":{rx:1,tx:1},"2000-02-29":{rx:1,tx:1},"2024-02-29":{rx:1,tx:1},"2026-02-28":{rx:1,tx:1},"2026-04-30":{rx:1,tx:1},"2026-12-31":{rx:1,tx:1},"2028-02-29":{rx:1,tx:1}}' "$MACHINE_TRAFFIC_FILE" > "$T/new"; mv "$T/new" "$MACHINE_TRAFFIC_FILE"
+        machine_read_data >/dev/null
+        netdev 1050 2060 110 220; collect_machine_traffic
+        jq -e '.daily["2026-12-02"]=={rx:0,tx:0} and .lifetime_raw.ifaces.ens3.rx_bytes==1050 and .lifetime_raw.ifaces.ens4.tx_bytes==220' "$MACHINE_TRAFFIC_FILE" >/dev/null
+        copies=("$MACHINE_TRAFFIC_FILE".corrupt.*)
+        [ "${#copies[@]}" -eq 0 ]
+        [ ! -e "$NOTIFY_LOG_FILE" ]
+        printf 'valid-calendar-empty-ifaces-control: PASS\n'
+        for key in not-a-date 2026-13-01 2026-00-10 2026-02-30 2026-02-29 1900-02-29 2100-02-29 2026-04-31 2026-12-00 2026-12-32 2026-2-02 26-12-02 2026-12-02suffix ''; do
+            seed
+            jq --arg key "$key" '.daily={($key):{rx:5,tx:6}}' "$MACHINE_TRAFFIC_FILE" > "$T/new"; mv "$T/new" "$MACHINE_TRAFFIC_FILE"
+            cp "$MACHINE_TRAFFIC_FILE" "$T/expected-bad"
+            netdev 1050 2060 110 220; collect_machine_traffic
+            jq -e '(.daily|keys)==["2026-12-02"] and .daily["2026-12-02"]=={rx:0,tx:0}' "$MACHINE_TRAFFIC_FILE" >/dev/null
+            matched=0
+            for copy in "$MACHINE_TRAFFIC_FILE".corrupt.*; do
+                if cmp -s "$copy" "$T/expected-bad"; then matched=$((matched+1)); fi
+            done
+            [ "$matched" -eq 1 ]
+            grep -F 'machine_traffic.json 无法解析' "$NOTIFY_LOG_FILE" >/dev/null
+            netdev 1110 2130 120 230; collect_machine_traffic
+            jq -e '.daily["2026-12-02"]=={rx:70,tx:80}' "$MACHINE_TRAFFIC_FILE" >/dev/null
+        done ;;
     corrupt-raw-state)
         shopt -s nullglob
         raw_base='{"daily":{},"lifetime_raw":{"boot_id":"boot-a","ifaces":{"ens3":{"rx_bytes":1000,"tx_bytes":2000}}}}'
