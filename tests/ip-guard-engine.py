@@ -7,7 +7,9 @@ import contextlib
 import io
 import json
 import tempfile
+import time
 import unittest
+from unittest import mock
 
 script = Path(__file__).resolve().parents[1] / 'port-ip-guard.sh'
 code = script.read_text().split("<<'PTD_IP_GUARD_PY'\n", 1)[1].split('\nPTD_IP_GUARD_PY', 1)[0]
@@ -135,6 +137,106 @@ class Limits(unittest.TestCase):
         self.assertEqual(len(records), 3)
         self.assertEqual(records[0][0], key())
         self.assertEqual(records[2][0], key('192.0.2.3', 40002))
+
+    def test_rejection_statistics_cover_both_limits_and_restart(self):
+        policies = {'443': {'max_ips': 1, 'max_connections': 2},
+                    '8443': {'max_ips': 1, 'max_connections': 1}}
+        before = int(time.time())
+        model = Admission(policies, lambda: self.now)
+        self.assertTrue(model.admit(key()))
+        self.assertFalse(model.admit(key('192.0.2.3')))
+        first = model.last_reject
+        self.assertEqual(first['reason'], 'ip_limit')
+        self.assertEqual(first['source'], '192.0.2.3')
+        self.assertTrue(model.admit(key(sport=40001)))
+        self.assertFalse(model.admit(key(sport=40002)))
+        self.assertTrue(model.admit(key()))  # Retransmission is not a rejection.
+        self.assertEqual(model.rejected_total, 2)
+        self.assertEqual(model.status()['443']['rejected'], 2)
+        self.assertEqual(model.status()['8443']['rejected'], 0)
+        self.assertEqual(model.last_reject['reason'], 'connection_limit')
+        self.assertEqual(model.last_reject['port'], 443)
+        self.assertEqual(model.last_reject['source'], '192.0.2.2')
+        self.assertLessEqual(before, model.last_reject['at'])
+        self.assertLessEqual(model.last_reject['at'], int(time.time()))
+        restarted = Admission(policies)
+        self.assertLessEqual(before, restarted.started_at)
+        self.assertEqual(restarted.rejected_total, 0)
+        self.assertIsNone(restarted.last_reject)
+        self.assertEqual(restarted.status()['443']['rejected'], 0)
+
+    def test_source_details_include_retained_idle_addresses(self):
+        model = self.model(ips=0)
+        self.assertTrue(model.admit(key()))
+        self.assertTrue(model.admit(key(sport=40001)))
+        self.assertTrue(model.admit(key('192.0.2.3')))
+        model.reconcile([(key(), 'ESTABLISHED'), (key(sport=40001), 'ESTABLISHED'),
+                         (key('192.0.2.3'), 'ESTABLISHED')])
+        rows = model.status()['443']['sources']
+        self.assertEqual([(row['ip'], row['connections']) for row in rows],
+                         [('192.0.2.2', 2), ('192.0.2.3', 1)])
+        self.assertTrue(all(model.started_at <= row['last_seen'] <= int(time.time()) for row in rows))
+        last_seen = rows[1]['last_seen']
+        model.reconcile([(key(), 'ESTABLISHED'), (key(sport=40001), 'ESTABLISHED'),
+                         (key('192.0.2.3'), 'TIME_WAIT')])
+        idle = next(row for row in model.status()['443']['sources'] if row['ip'] == '192.0.2.3')
+        self.assertEqual(idle['connections'], 0)
+        self.assertEqual(idle['last_seen'], last_seen)
+        self.now += 301
+        self.assertEqual([row['ip'] for row in model.status()['443']['sources']], ['192.0.2.2'])
+        self.assertFalse(model.status()['443']['sources_truncated'])
+
+    def test_source_details_are_sorted_and_bounded_to_fifty(self):
+        model = self.model(ips=0)
+        for index in range(60):
+            for connection in range(index % 3 + 1):
+                self.assertTrue(model.admit(key('198.51.100.%d' % (index + 1), 40000 + connection)))
+        status = model.status()['443']
+        self.assertTrue(status['sources_truncated'])
+        self.assertEqual(len(status['sources']), 50)
+        counts = [row['connections'] for row in status['sources']]
+        self.assertEqual(counts, sorted(counts, reverse=True))
+        self.assertEqual(status['online_ips'], 60)
+        self.assertEqual(status['connections'], 120)
+        empty = self.model().status()['443']
+        self.assertEqual(empty['sources'], [])
+        self.assertFalse(empty['sources_truncated'])
+
+    def test_last_seen_tracks_observation_without_extending_idle(self):
+        with mock.patch.object(engine['time'], 'time', return_value=1800000000):
+            model = self.model(ips=0, idle=3)
+            model.admit(key())
+        with mock.patch.object(engine['time'], 'time', return_value=1800000100):
+            model.reconcile([(key(), 'ESTABLISHED')])
+            self.assertEqual(model.status()['443']['sources'][0]['last_seen'], 1800000100)
+        with mock.patch.object(engine['time'], 'time', return_value=1800000200):
+            model.reconcile([(key(), 'TIME_WAIT')])
+            idle = model.status()['443']['sources'][0]
+            self.assertEqual(idle['connections'], 0)
+            self.assertEqual(idle['last_seen'], 1800000100)
+        self.now += 4
+        self.assertEqual(model.status()['443']['sources'], [])
+
+    def test_status_file_contains_private_atomic_statistics(self):
+        model = self.model()
+        model.admit(key())
+        model.admit(key('192.0.2.3'))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'state.json'
+            engine['write_status'](str(path), model, 47683, 'synthetic-config-hash')
+            data = json.loads(path.read_text())
+            self.assertEqual(data['owner'], 'port-traffic-dog-ip-guard:v2')
+            self.assertEqual(data['started_at'], model.started_at)
+            self.assertEqual(data['rejected_total'], 1)
+            self.assertEqual(data['last_reject']['reason'], 'ip_limit')
+            self.assertEqual(data['ports']['443']['sources'][0]['ip'], '192.0.2.2')
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            before = path.read_bytes()
+            with mock.patch.object(engine['os'], 'replace', side_effect=OSError('synthetic atomic failure')):
+                with self.assertRaises(OSError):
+                    engine['write_status'](str(path), model, 47683, 'new-synthetic-hash')
+            self.assertEqual(path.read_bytes(), before)
+            self.assertEqual(list(Path(directory).iterdir()), [path])
 
     def test_audit_is_private_bounded_chinese_and_rate_limited(self):
         with tempfile.TemporaryDirectory() as directory:

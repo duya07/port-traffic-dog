@@ -45,6 +45,7 @@ usage() {
   $0 --run [--confirm-restrict-ssh RESTRICT_SSH]
   $0 --apply|--apply-if-configured [--confirm-restrict-ssh RESTRICT_SSH]
   $0 --self-check
+  $0 --status [--json]
   $0 --validate-config <配置文件>
   $0 --render-rules
   $0 --fail-open
@@ -659,6 +660,11 @@ class Admission:
         self.audit = audit
         self.flows = {}
         self.idle = {}
+        self.started_at = int(time.time())
+        self.rejected_total = 0
+        self.rejected = {port: 0 for port in self.policies}
+        self.last_reject = None
+        self.last_seen = {}
 
     def active_sources(self, port):
         return {key[1] for key in self.flows if key[0] == port}
@@ -673,9 +679,14 @@ class Admission:
                 retained = sorted((until, key) for key, until in self.idle.items() if key[0] == port)
                 while retained and len(retained) + len(self.active_sources(port)) > cap:
                     self.idle.pop(retained.pop(0)[1], None)
+        retained_sources = {(key[0], key[1]) for key in self.flows} | set(self.idle)
+        for key in list(self.last_seen):
+            if key not in retained_sources:
+                self.last_seen.pop(key, None)
 
     def reconcile(self, records):
         now = self.clock()
+        seen_at = int(time.time())
         before = {port: self.active_sources(port) for port in self.policies}
         previous_flows = set(self.flows)
         live, ended = {}, set()
@@ -686,6 +697,7 @@ class Admission:
                 ended.add(key)
             else:
                 live[key] = (self.flows.get(key, (now, False))[0], True)
+                self.last_seen[(key[0], key[1])] = seen_at
         # Verdict precedes confirmation. Reserve pending SYNs for at most 30s;
         # retransmission never extends that deadline.
         for key, (born, confirmed) in self.flows.items():
@@ -707,20 +719,19 @@ class Admission:
     def admit(self, key):
         port, source, _, _ = key
         if port not in self.policies or key in self.flows:
+            if port in self.policies:
+                self.last_seen[(port, source)] = int(time.time())
             return True
         policy = self.policies[port]
         cap = policy.get('max_connections', 0)
         if cap and sum(item[0] == port for item in self.flows) >= cap:
-            if self.audit:
-                self.audit.limited('reject', port, source=source, reason='connection_limit')
-            return False
+            return self.reject(port, source, 'connection_limit')
         sources = self.active_sources(port)
         cap = policy['max_ips']
         if cap and source not in sources and len(sources) >= cap:
-            if self.audit:
-                self.audit.limited('reject', port, source=source, reason='ip_limit')
-            return False
+            return self.reject(port, source, 'ip_limit')
         self.flows[key] = (self.clock(), False)
+        self.last_seen[(port, source)] = int(time.time())
         self.idle.pop((port, source), None)
         # Retain idle addresses as a preference; they cannot displace live users.
         self.trim_idle()
@@ -728,15 +739,40 @@ class Admission:
             self.audit.limited('admit', port, source=source)
         return True
 
+    def reject(self, port, source, reason):
+        self.rejected_total += 1
+        self.rejected[port] += 1
+        self.last_reject = {'at': int(time.time()), 'port': port, 'source': source, 'reason': reason}
+        if self.audit:
+            self.audit.limited('reject', port, source=source, reason=reason)
+        return False
+
     def status(self):
         self.trim_idle()
-        return {str(port): {
-            'online_ips': len(self.active_sources(port)),
-            'connections': sum(key[0] == port for key in self.flows),
-            'idle_ips': sum(key[0] == port for key in self.idle),
-            'max_ips': policy['max_ips'],
-            'max_connections': policy.get('max_connections', 0),
-        } for port, policy in self.policies.items()}
+        result = {}
+        for port, policy in self.policies.items():
+            counts = {}
+            for key in self.flows:
+                if key[0] == port:
+                    counts[key[1]] = counts.get(key[1], 0) + 1
+            for idle_port, source in self.idle:
+                if idle_port == port:
+                    counts.setdefault(source, 0)
+            sources = [{'ip': source, 'connections': connections,
+                        'last_seen': self.last_seen.get((port, source), self.started_at)}
+                       for source, connections in counts.items()]
+            sources.sort(key=lambda row: (-row['connections'], row['ip']))
+            result[str(port)] = {
+                'online_ips': len(self.active_sources(port)),
+                'connections': sum(key[0] == port for key in self.flows),
+                'idle_ips': sum(key[0] == port for key in self.idle),
+                'max_ips': policy['max_ips'],
+                'max_connections': policy.get('max_connections', 0),
+                'rejected': self.rejected[port],
+                'sources': sources[:50],
+                'sources_truncated': len(sources) > 50,
+            }
+        return result
 
 
 def syn_key(packet):
@@ -841,7 +877,8 @@ def snapshot(engine):
 def write_status(path, engine, queue, config_hash):
     data = {'owner': 'port-traffic-dog-ip-guard:v2', 'pid': os.getpid(),
             'queue': queue, 'updated_at': time.time(), 'config_sha256': config_hash,
-            'ports': engine.status()}
+            'started_at': engine.started_at, 'rejected_total': engine.rejected_total,
+            'last_reject': engine.last_reject, 'ports': engine.status()}
     descriptor, temporary = tempfile.mkstemp(prefix='.ip-guard-state.', dir=os.path.dirname(path))
     try:
         with os.fdopen(descriptor, 'w') as output:
@@ -1273,6 +1310,72 @@ runtime_state_valid() {
         /proc/net/netfilter/nfnetlink_queue 2>/dev/null
 }
 
+# 只读投影；保留原 runtime_state_valid 的所有核验，不初始化或修复文件。
+guard_status_json() {
+    local installed=false service=unknown live=false config='{"ports":{}}' runtime='{}'
+    local load active queue=47683
+    [ ! -f "$INSTALLED_SCRIPT" ] || installed=true
+    if [[ "$QUEUE_NUMBER" =~ ^[0-9]{1,5}$ ]] && [ "$((10#$QUEUE_NUMBER))" -le 65535 ]; then
+        queue=$((10#$QUEUE_NUMBER))
+    fi
+    if command_exists "$SYSTEMCTL"; then
+        load=$("$SYSTEMCTL" show "$SERVICE_NAME" --property=LoadState --value 2>/dev/null) || load=''
+        if [ "$load" = not-found ]; then service=absent
+        elif [ -n "$load" ]; then
+            active=$("$SYSTEMCTL" show "$SERVICE_NAME" --property=ActiveState --value 2>/dev/null) || active=''
+            case "$active" in
+                active|reloading) service=active ;;
+                inactive|failed|activating|deactivating) service=inactive ;;
+            esac
+        fi
+    fi
+    if ! command_exists jq; then
+        printf '{"installed":%s,"service":"%s","engine_live":false,"queue":%s,"started_at":null,"rejected_total":null,"last_reject":null,"ports":{}}\n' \
+            "$installed" "$service" "$queue"
+        return 0
+    fi
+    if [ -f "$CONFIG_FILE" ] && validate_config_file "$CONFIG_FILE" >/dev/null 2>&1; then
+        config=$(jq -cs 'if length == 1 then .[0] else {ports:{}} end' "$CONFIG_FILE" 2>/dev/null) || config='{"ports":{}}'
+        if runtime_state_valid >/dev/null 2>&1; then
+            runtime=$(jq -cs 'if length == 1 then .[0] else {} end' "$DAEMON_STATE_FILE" 2>/dev/null) || runtime='{}'
+            live=true
+        fi
+    fi
+    jq -cn --argjson config "$config" --argjson runtime "$runtime" --argjson live "$live" \
+        --argjson installed "$installed" --arg service "$service" --argjson queue "$queue" '
+        def object: if type == "object" then . else {} end;
+        def count: if type == "number" and . >= 0 and floor == . then . else null end;
+        def reject:
+            if type == "object" and (.reason | IN("ip_limit", "connection_limit"))
+            then {at:(.at | count), port:(.port | count), reason} else null end;
+        ($runtime | object) as $r |
+        {installed:$installed, service:$service, engine_live:$live, queue:$queue,
+         started_at:(if $live then ($r.started_at | count) else null end),
+         rejected_total:(if $live then ($r.rejected_total | count) else null end),
+         last_reject:(if $live then ($r.last_reject | reject) else null end),
+         ports:($config.ports | with_entries(
+             select(.value.max_ips > 0 or (.value.max_connections // 0) > 0) |
+             .key as $port | .value as $p | ($r.ports[$port] | object) as $s |
+             .value={max_ips:$p.max_ips, max_connections:($p.max_connections // 0),
+                     idle_timeout:($p.idle_timeout // 300),
+                     online_ips:(if $live then ($s.online_ips | count) else null end),
+                     connections:(if $live then ($s.connections | count) else null end),
+                     idle_ips:(if $live then ($s.idle_ips | count) else null end),
+                     rejected:(if $live then ($s.rejected | count) else null end)}))}'
+}
+
+guard_status_text() {
+    local data
+    data=$(guard_status_json) || return 1
+    echo '在线 IP / 并发连接限制（测试中）'
+    if ! command_exists jq; then echo '状态未知：缺少 jq'; return 0; fi
+    jq -r '
+        "服务：\(.service)；队列：\(.queue)；准入引擎：\(if .engine_live then "运行中" else "未运行或状态未通过核验" end)",
+        (if (.ports | length) == 0 then "尚未设置任何限制" else
+            .ports | to_entries[] | "端口 \(.key)：在线 IP \(.value.online_ips // "未知") / \(.value.max_ips)；连接 \(.value.connections // "未知") / \(.value.max_connections)；自服务启动以来拒绝 \(.value.rejected // "未知") 次"
+         end)' <<< "$data"
+}
+
 show_status() {
     init_config
     load_policies
@@ -1468,6 +1571,13 @@ parse_optional_ssh_confirmation() {
 main() {
     check_bash_version || return 1
     case "${1:-}" in
+        --status)
+            case "$#" in
+                1) guard_status_text ;;
+                2) [ "$2" = --json ] || { usage; return 2; }; guard_status_json ;;
+                *) usage; return 2 ;;
+            esac
+            ;;
         --logs)
             [ $# -eq 1 ] || { usage; return 1; }
             show_guard_logs

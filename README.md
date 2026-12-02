@@ -171,6 +171,18 @@ dog edit m1 --notify off              不出现在状态推送中（默认 on；
  "ports": {"8443": {"max_ips": 2, "max_connections": 20, "idle_timeout": 300}}}
 ```
 
+组件提供只读状态入口，不会创建配置、安装服务或重建规则：
+
+```bash
+sudo bash /etc/port-traffic-dog/port-ip-guard.sh --status
+sudo bash /etc/port-traffic-dog/port-ip-guard.sh --status --json
+```
+
+JSON 给出 `installed`、`service`（`active` / `inactive` / `absent` / `unknown`）、`engine_live`、`queue`、`started_at`、`rejected_total`、`last_reject` 及各端口上限、空闲保留秒数、在线 IP 数、连接数、空闲 IP 数和拒绝数。运行态必须通过原有 PID、队列、配置摘要及新鲜度核验；无法核验时运行数值为 `null`，仍保留可读的配置上限。旧运行态没有新增统计字段时对应值也为 `null`。参数错误返回 2，状态不可读仍返回对象并退出 0。
+
+拒绝次数和最近拒绝记录均为“自服务启动以来”，重启清零，不是今日统计。0600 的私有运行态还保存每端口最多 50 个来源（按连接数降序，包含空闲保留中的来源）；公开 JSON 不含来源列表，最近拒绝也只给时间、端口和原因，不含来源 IP。
+
+
 ## 8) 文件
 
 ```text
