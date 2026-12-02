@@ -66,7 +66,8 @@ class GuardUI(unittest.TestCase):
         self.data['updated_at'] = int(time.time())
         self.base.state.write_text(json.dumps(self.data))
 
-    def render(self, columns=80, keys='0\n', no_color='', term='xterm-256color', eof=False):
+    def render(self, columns=80, keys='0\n', no_color='', term='xterm-256color', eof=False,
+               script=namespace['GUARD']):
         master, slave = pty.openpty()
         process = None
         try:
@@ -76,7 +77,7 @@ class GuardUI(unittest.TestCase):
             termios.tcsetattr(slave, termios.TCSANOW, attrs)
             env = dict(self.base.env, NO_COLOR=no_color, TERM=term)
             env.pop('COLUMNS', None)
-            process = subprocess.Popen(['bash', str(namespace['GUARD'])], stdin=slave, stdout=slave,
+            process = subprocess.Popen(['bash', str(script)], stdin=slave, stdout=slave,
                                        stderr=slave, env=env, pass_fds=(self.base.fd,))
             os.close(slave)
             slave = -1
@@ -122,7 +123,7 @@ class GuardUI(unittest.TestCase):
                 self.assert_width(output, columns)
                 self.assertIn('\x1b[1;36m', output)
                 self.assertIn('\x1b[2J', output)
-                self.assertIn('─' * columns, text)
+                self.assertIn(' ' + '─' * min(columns - 2, 76), text.splitlines())
                 self.assertIn('● 运行中', text)
                 self.assertIn('47683', text)
                 self.assertIn('3 天 4 小时', text)
@@ -139,6 +140,50 @@ class GuardUI(unittest.TestCase):
                     self.assertEqual(starts, [24, 24, 24])
                 else:
                     self.assertNotRegex(text, r'1\. .*4\. ')
+        self.assertEqual(before, self.base.snapshot())
+
+    def test_title_matches_dog_and_omits_tag_when_space_runs_out(self):
+        title = '在线 IP / 并发连接限制'
+        for columns in (80, 60, 40, 27):
+            with self.subTest(columns=columns):
+                output = self.render(columns)
+                all_lines = output.splitlines()
+                index = next(index for index, line in enumerate(all_lines) if title in line)
+                lines = all_lines[index:index + 2]
+                visible = ' ' + title
+                styled = ' \x1b[1;36m' + title + '\x1b[0m'
+                if columns >= 40:
+                    visible += ' · 测试中'
+                    styled += ' \x1b[2m·\x1b[0m 测试中'
+                self.assertEqual(lines[0], styled)
+                self.assertEqual(plain(lines[0]), visible)
+                self.assertEqual(lines[1], ' \x1b[2m' + '─' * min(columns - 2, 76) + '\x1b[0m')
+                self.assertEqual(output.count('测试中'), int(columns >= 40))
+                self.assert_width('\n'.join(lines), columns)
+
+    def test_wrapped_rejection_summary_keeps_indent(self):
+        self.configured()
+        for columns in (60, 40):
+            with self.subTest(columns=columns):
+                output = self.render(columns, no_color='1')
+                lines = output.splitlines()
+                index = lines.index('  自启动以来拒绝 17 次')
+                self.assertRegex(lines[index + 1], r'^  最近 \d\d-\d\d \d\d:\d\d 端口 8443')
+                self.assertIn('在线 IP 已满', '\n'.join(lines[index + 1:index + 3]))
+                self.assert_width(output, columns)
+
+    def test_offline_unlimited_values_keep_unknown_usage(self):
+        self.configured()
+        self.data['pid'] = 2147483647
+        self.save_state()
+        before = self.base.snapshot()
+        output = self.render(60, keys='6\n9000\n\n0\n', no_color='1')
+        menu, details = output.split('端口 9000 详情', 1)
+        details = details.split('按回车继续', 1)[0]
+        self.assertRegex(menu, r'9000\s+未知 / 不限\s+未知 / 10')
+        self.assertRegex(menu, r'9443\s+未知 / 2\s+未知 / 不限')
+        self.assertIn('在线 IP 未知 / 不限', details)
+        self.assertIn('连接 未知 / 10', details)
         self.assertEqual(before, self.base.snapshot())
 
     def test_no_ansi_for_non_tty_no_color_and_dumb(self):
@@ -280,7 +325,11 @@ class GuardUI(unittest.TestCase):
         self.configured()
         config = self.base.config_dir / 'config.json'
         config.write_text('{"schema":2,"global":{"next_monitor_id":1},"monitors":{},"notifications":{}}\n')
-        output = self.base.run_entry(script=namespace['DOG'], keys='12\n0\n0\n').stdout
+        output = self.render(80, keys='12\n0\n\n0\n', no_color='1', script=namespace['DOG'])
+        self.assertNotIn('\x1b[', output)
+        component = output.split('请选择 [0-17]:', 1)[1].split('6. 端口详情', 1)[0]
+        self.assertEqual(component.count('在线 IP / 并发连接限制'), 1, component)
+        self.assertIn(' 在线 IP / 并发连接限制 · 测试中\n', component)
         self.assertNotIn('NAT', output)
         self.assertNotIn('FORWARD', output)
         self.assertNotIn('不建议', output)

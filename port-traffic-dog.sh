@@ -4708,8 +4708,6 @@ ensure_ip_guard_script() {
 
 manage_ip_guard() {
     menu_clear
-    ui_title "在线 IP / 并发连接限制" "测试中"
-    echo
     if ! dependency_install_missing false all; then
         echo '依赖未就绪；可在主菜单“依赖管理”中安装。未启用新的防火墙限制。' >&2
         read -r -p '按回车返回主菜单...' || return 0

@@ -30,6 +30,7 @@ GREEN='\033[0;32m'
 BLUE='\033[0;34m'
 NC='\033[0m'
 BOLD_CYAN='\033[1;36m'
+DIM='\033[2m'
 
 if [ -n "${NO_COLOR:-}" ] || [ "${TERM:-}" = dumb ] || [ ! -t 1 ]; then
     RED=''
@@ -38,6 +39,7 @@ if [ -n "${NO_COLOR:-}" ] || [ "${TERM:-}" = dumb ] || [ ! -t 1 ]; then
     BLUE=''
     NC=''
     BOLD_CYAN=''
+    DIM=''
 fi
 
 declare -A POLICY_LIMIT=()
@@ -1571,17 +1573,22 @@ guard_ui_pair() {
 }
 
 guard_ui_rule() {
-    local columns rule
-    columns=$(guard_ui_columns)
-    printf -v rule '%*s' "$columns" ''
-    printf '%s\n' "${rule// /─}"
+    local width rule
+    width=$(( $(guard_ui_columns) - 2 ))
+    [ "$width" -le 76 ] || width=76
+    printf -v rule '%*s' "$width" ''
+    printf ' %b%s%b\n' "$DIM" "${rule// /─}" "$NC"
 }
 
 guard_ui_title() {
-    local title="$1" tag="${2:-}"
-    printf '%b=== %s%b' "$BOLD_CYAN" "$title" "$NC"
-    [ -n "$tag" ] && printf ' %b（%s）%b' "$YELLOW" "$tag" "$NC"
-    printf ' ===\n'
+    local title="$1" tag="${2:-}" max
+    max=$(( $(guard_ui_columns) - 2 ))
+    printf '\n %b%s%b' "$BOLD_CYAN" "$title" "$NC"
+    if [ -n "$tag" ] && [ "$(guard_ui_width "$title · $tag")" -le "$max" ]; then
+        printf ' %b·%b %s' "$DIM" "$NC" "$tag"
+    fi
+    printf '\n'
+    guard_ui_rule
 }
 
 guard_ui_note() {
@@ -1598,16 +1605,13 @@ guard_ui_explanation() {
 
 guard_ui_value() {
     local used="$1" limit="$2" color=''
+    [[ "$used" =~ ^[0-9]+$ ]] || used='未知'
     if [ "$limit" = 0 ]; then
-        if [[ "$used" =~ ^[0-9]+$ ]]; then
-            printf '%s / 不限' "$used"
-        else
-            printf '不限'
-        fi
+        printf '%s / 不限' "$used"
         return 0
     fi
-    if [ "$used" = null ] || ! [[ "$used" =~ ^[0-9]+$ ]]; then
-        printf '未知 / %s' "$limit"
+    if [ "$used" = '未知' ]; then
+        printf '%s / %s' "$used" "$limit"
         return 0
     fi
     if [ $((used * 100)) -ge $((limit * 90)) ]; then
@@ -1670,9 +1674,8 @@ guard_ui_status_line() {
         count_line="  自启动以来拒绝 $rejected 次"
         if [ "$last_reason" != null ]; then
             last="最近 $(guard_ui_time "$last_at") 端口 $last_port"
-            if [ "$(guard_ui_width "$last（$last_reason）")" -gt "$columns" ]; then
-                printf '%s\n' "$count_line"
-                guard_ui_pair "$columns" "$last" "  $last_reason" '；'
+            if [ "$(guard_ui_width "  $last（$last_reason）")" -gt "$columns" ]; then
+                printf '%s\n  %s\n    %s\n' "$count_line" "$last" "$last_reason"
                 return 0
             fi
             last="$last（$last_reason）"
@@ -1681,7 +1684,11 @@ guard_ui_status_line() {
         else
             last='最近 未知'
         fi
-        guard_ui_pair "$columns" "$count_line" "$last" '；'
+        if [ "$(guard_ui_width "$count_line；$last")" -le "$columns" ]; then
+            printf '%s；%s\n' "$count_line" "$last"
+        else
+            printf '%s\n  %s\n' "$count_line" "$last"
+        fi
     else
         guard_ui_pair "$columns" '■ 引擎未运行或状态未核验' "端口 $configured 个" '   '
         guard_ui_note '请选择 3. 自检并重建规则。'
@@ -1692,13 +1699,7 @@ guard_ui_menu() {
     local data configured live columns port max_ips max_connections idle ips connections ip_cell connection_cell state
     data=$(guard_status_json) || return 1
     columns=$(guard_ui_columns)
-    if [ "$columns" -lt 60 ]; then
-        guard_ui_title '在线 IP / 并发连接限制'
-        printf '（测试中）\n'
-    else
-        guard_ui_title '在线 IP / 并发连接限制' '测试中'
-    fi
-    guard_ui_rule
+    guard_ui_title '在线 IP / 并发连接限制' '测试中'
     configured=$(jq '.ports|length' <<< "$data")
     if [ "$configured" -eq 0 ]; then
         printf '○ 尚未设置任何限制\n'
