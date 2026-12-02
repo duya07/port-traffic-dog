@@ -53,22 +53,72 @@ machine_read_data() {
           ((has("lifetime_raw") | not) or (.lifetime_raw | raw_ok)))' "$MACHINE_TRAFFIC_FILE" 2>/dev/null
 }
 
-# 只读快照；旧 monthly 完全不参与计算，无文件时返回 null。
+machine_validate_options() {
+    local day="${1:-}" keep="${2:-}"
+    if [ -n "$day" ]; then
+        validate_day_1_31 "$day" || { printf '网卡重置日必须是 1-31 的整数\n' >&2; return 2; }
+    fi
+    if [ -n "$keep" ]; then
+        [[ "$keep" =~ ^[0-9]+$ ]] && [ "$keep" -ge 31 ] && [ "$keep" -le 3650 ] || {
+            printf '网卡记录保存天数必须是 31-3650 的整数\n' >&2; return 2;
+        }
+    fi
+}
+
+machine_set_config() {
+    local day="${1:-}" keep="${2:-}"
+    machine_validate_options "$day" "$keep" || return "$?"
+    [ -n "$day$keep" ] || return 0
+    [ -f "$CONFIG_FILE" ] || { printf '尚未初始化，请先运行 dog 完成安装或迁移\n' >&2; return 1; }
+    [ -z "$day" ] || day=$((10#$day))
+    [ -z "$keep" ] || keep=$((10#$keep))
+    config_update '
+        (if $day != null then .global.machine_reset_day=$day else . end) |
+        (if $keep != null then .global.data_retention_days=$keep else . end)' \
+        --argjson day "${day:-null}" --argjson keep "${keep:-null}" || return 1
+    if [ -n "$day" ] && [ "$day" -ge 29 ]; then
+        printf '小月没有这一天，会在当月最后一天结算\n' >&2
+    fi
+}
+
+# 只读快照；旧 monthly 不参与计算。不可用时仍给出配置周期，字节为 null。
 machine_traffic_json() {
-    [ -f "$MACHINE_TRAFFIC_FILE" ] || { printf 'null\n'; return 0; }
-    local data today day keep start next
-    data=$(machine_read_data) || { printf 'null\n'; return 0; }
+    local data=null today day keep start next
     today=$(get_current_date) || return 1
     day=$(machine_reset_day) || return 1
     keep=$(machine_keep_days) || return 1
     read -r start next <<< "$(machine_period_dates "$day" "$today")"
     [ -n "$start" ] && [ -n "$next" ] || return 1
+    if [ -f "$MACHINE_TRAFFIC_FILE" ]; then
+        data=$(machine_read_data | jq -ce 'select((.daily | type) == "object")') || data=null
+    fi
     jq -cn --argjson data "$data" --arg start "$start" --arg next "$next" --argjson day "$day" --argjson keep "$keep" '
-        ($data.daily // {}) as $daily | ($daily | keys | min // null) as $earliest |
-        [$daily | to_entries[] | select(.key >= $start) | .value] as $values |
-        {period_start:$start, next_reset:$next, reset_day:$day, keep_days:$keep,
-         rx:($values | map(.rx) | add // 0), tx:($values | map(.tx) | add // 0),
-         complete:($earliest != null and $earliest <= $start), earliest:$earliest}'
+        {period_start:$start, next_reset:$next, reset_day:$day, keep_days:$keep} as $period |
+        if $data == null then
+          $period + {available:false, rx:null, tx:null, complete:false, earliest:null}
+        else
+          $data.daily as $daily | ($daily | keys | min // null) as $earliest |
+          [$daily | to_entries[] | select(.key >= $start) | .value] as $values |
+          $period + {available:true,
+            rx:($values | map(.rx) | add // 0), tx:($values | map(.tx) | add // 0),
+            complete:($earliest != null and $earliest <= $start), earliest:$earliest}
+        end'
+}
+
+machine_print_status() {
+    local data="$1" start next day keep rx tx earliest
+    read -r start next day keep <<< "$(jq -r '[.period_start,.next_reset,.reset_day,.keep_days] | map(tostring) | join(" ")' <<< "$data")"
+    printf '本机网卡\n当前周期：%s 起，下次重置 %s\n重置日：每月 %s 日\n保存天数：%s 天\n' "$start" "$next" "$day" "$keep"
+    printf '新保存天数同时应用于监控项日统计。\n'
+    if [ "$(jq -r '.available' <<< "$data")" != true ]; then
+        printf '入/出：尚无可用记录\n记录起点：暂无\n'
+        return 0
+    fi
+    read -r rx tx earliest <<< "$(jq -r '[.rx,.tx,(.earliest // "暂无")] | map(tostring) | join(" ")' <<< "$data")"
+    printf '入站：%s\n出站：%s\n记录起点：%s\n' "$(format_bytes "$rx")" "$(format_bytes "$tx")" "$earliest"
+    if [ "$(jq -r '.complete' <<< "$data")" != true ] && [ "$earliest" != 暂无 ]; then
+        printf '记录不完整，自 %s 起有记录\n' "$earliest"
+    fi
 }
 
 # 子 shell 持有独立网卡锁，失败也会释放；成功写入才推进下一次采样基准。
@@ -143,7 +193,7 @@ collect_machine_traffic() (
 machine_traffic_summary() {
     local data rx tx
     data=$(machine_traffic_json) || return 1
-    [ "$data" != null ] || return 0
+    [ "$(jq -r '.available' <<< "$data")" = true ] || { printf '暂无数据'; return 0; }
     read -r rx tx <<< "$(jq -r '[.rx,.tx] | map(tostring) | join(" ")' <<< "$data")"
     printf '入 %s / 出 %s' "$(format_bytes "$rx")" "$(format_bytes "$tx")"
 }

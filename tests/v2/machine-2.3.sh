@@ -3,7 +3,7 @@
 # shellcheck disable=SC1090
 set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-CASES=(period-dates daily-accumulate period-rollover reset-day-recompute incomplete-records retention-floor retention-config first-sample empty-daily boot-and-rollback legacy-upgrade null-daily physical-only write-failure corrupt-recover corrupt-read new-interface corrupt-daily-entry corrupt-raw-state empty-daily-no-baseline reset-day-default)
+CASES=(period-dates daily-accumulate period-rollover reset-day-recompute incomplete-records retention-floor retention-config first-sample empty-daily boot-and-rollback legacy-upgrade null-daily physical-only write-failure corrupt-recover corrupt-read new-interface corrupt-daily-entry corrupt-raw-state empty-daily-no-baseline reset-day-default config-validation cli-config cli-invalid cli-json cli-unavailable cli-empty-daily cli-defaults cli-text cli-hint cli-write-failure cli-first-save dashboard-unavailable)
 if [ "${1:-}" != --case ]; then
     failures=0
     for name in "${CASES[@]}"; do
@@ -66,6 +66,27 @@ seed() {
     printf '%s\n' '{"lifetime_raw":{"boot_id":"boot-a","ifaces":{"ens3":{"rx_bytes":1000,"tx_bytes":2000},"ens4":{"rx_bytes":100,"tx_bytes":200}}},"daily":{},"monthly":{"ifaces":{"ens3":{"rx_bytes":999999999,"tx_bytes":888888888}},"reset_at":12345}}' > "$MACHINE_TRAFFIC_FILE"
 }
 summary() { machine_traffic_json; }
+# 只允许 status 所需的两种外部只读探测；任何写操作仍会在末尾触发失败。
+allow_status_reads() {
+    nft() {
+        case "$*" in '-j list table '*|'list table '*) return 1 ;; *) printf 'unexpected nft\n' >> "$T/unexpected"; return 99 ;; esac
+    }
+    crontab() {
+        if [ "${1:-}" = -l ]; then printf 'no crontab for root\n' >&2; return 1; fi
+        printf 'unexpected crontab\n' >> "$T/unexpected"; return 99
+    }
+}
+config_snapshot() {
+    python3 - "$CONFIG_DIR" <<'PY'
+import hashlib,json,pathlib,sys
+root=pathlib.Path(sys.argv[1])
+result={}
+for p in [root,*sorted(root.rglob('*'))]:
+    s=p.stat()
+    result[str(p.relative_to(root))]=[s.st_mode,s.st_mtime_ns,hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else 'directory']
+print(json.dumps(result,sort_keys=True))
+PY
+}
 case "$2" in
     period-dates)
         while read -r day today expected_start expected_next; do
@@ -200,9 +221,9 @@ EOF
         for broken in '{' '[]' 'null' '{"daily":[]}' '{"daily":{"2026-12-02":{"rx":"bad","tx":1}}}' '{"daily":{},"lifetime_raw":"bad"}' '{"daily":{},"lifetime_raw":{"boot_id":7,"ifaces":{}}}' '{} {}'; do
             printf '%s\n' "$broken" > "$MACHINE_TRAFFIC_FILE"
             before=$(sha256sum "$MACHINE_TRAFFIC_FILE")
-            [ "$(machine_traffic_json 2>"$T/read-error")" = null ]
+            machine_traffic_json 2>"$T/read-error" | jq -e '.available==false and .rx==null and .tx==null and .earliest==null and .complete==false' >/dev/null
             [ ! -s "$T/read-error" ]
-            [ -z "$(machine_traffic_summary 2>"$T/read-error")" ]
+            [ "$(machine_traffic_summary 2>"$T/read-error")" = 暂无数据 ]
             [ ! -s "$T/read-error" ]
             [ "$(sha256sum "$MACHINE_TRAFFIC_FILE")" = "$before" ]
         done
@@ -242,6 +263,182 @@ EOF
             [ "$matched" -eq 1 ]
             grep -F 'machine_traffic.json 无法解析' "$NOTIFY_LOG_FILE" >/dev/null
         done ;;
+    config-validation)
+        for bad in 0 32 '"a"' null false 1.5; do
+            jq --argjson value "$bad" '.global.machine_reset_day=$value' "$CONFIG_FILE" > "$T/candidate.json"
+            if validate_config_file "$T/candidate.json" >"$T/out" 2>"$T/err"; then printf 'accepted invalid reset day: %s\n' "$bad"; exit 1; fi
+        done
+        jq 'del(.global.machine_reset_day)' "$CONFIG_FILE" > "$T/candidate.json"
+        validate_config_file "$T/candidate.json"
+        for day in 1 31; do
+            jq --argjson day "$day" '.global.machine_reset_day=$day' "$CONFIG_FILE" > "$T/candidate.json"
+            validate_config_file "$T/candidate.json"
+        done
+        for keep in 1 30 3651; do
+            jq --argjson keep "$keep" '.global.data_retention_days=$keep' "$CONFIG_FILE" > "$T/candidate.json"
+            validate_config_file "$T/candidate.json"
+        done ;;
+    cli-config)
+        seed
+        jq '.daily={"2026-11-15":{rx:100,tx:200},"2026-12-01":{rx:7,tx:9},"2026-12-02":{rx:3,tx:4}}' "$MACHINE_TRAFFIC_FILE" > "$T/new"; mv "$T/new" "$MACHINE_TRAFFIC_FILE"
+        before=$(sha256sum "$MACHINE_TRAFFIC_FILE")
+        main machine --reset-day 15 --keep-days 3650 --yes --json > "$T/result"
+        jq -e '.global.machine_reset_day==15 and .global.data_retention_days==3650' "$CONFIG_FILE" >/dev/null
+        jq -e '.reset_day==15 and .keep_days==3650 and .period_start=="2026-11-15" and .next_reset=="2026-12-15" and .rx==110 and .tx==213 and .available==true' "$T/result" >/dev/null
+        [ "$(sha256sum "$MACHINE_TRAFFIC_FILE")" = "$before" ]
+        main machine --reset-day 08 --keep-days 0031 --json > "$T/result"
+        jq -e '.global.machine_reset_day==8 and .global.data_retention_days==31' "$CONFIG_FILE" >/dev/null
+        jq -e '.reset_day==8 and .keep_days==31 and .period_start=="2026-11-08"' "$T/result" >/dev/null
+        main machine --keep-days 400 --json > "$T/result"
+        jq -e '.reset_day==8 and .keep_days==400' "$T/result" >/dev/null ;;
+    cli-invalid)
+        seed; main machine --json > "$T/control"
+        before=$(config_snapshot)
+        for flag in --reset-day --keep-days; do
+            if [ "$flag" = --reset-day ]; then values=(0 32 a); else values=(0 30 3651 a); fi
+            for value in "${values[@]}"; do
+                rc=0; main machine "$flag" "$value" --json >"$T/out" 2>"$T/err" || rc=$?
+                [ "$rc" -eq 2 ]
+                [ ! -s "$T/out" ]
+                [ -s "$T/err" ]
+                [ "$(config_snapshot)" = "$before" ]
+            done
+        done
+        for flag in --unknown --reset-day --keep-days; do
+            rc=0; main machine "$flag" --json >"$T/out" 2>"$T/err" || rc=$?
+            [ "$rc" -eq 2 ]
+            [ ! -s "$T/out" ]
+            [ -s "$T/err" ]
+            [ "$(config_snapshot)" = "$before" ]
+        done
+        rc=0; main machine --reset-day 15 --keep-days 30 --json >"$T/out" 2>"$T/err" || rc=$?
+        [ "$rc" -eq 2 ]
+        [ "$(config_snapshot)" = "$before" ] ;;
+    cli-json)
+        seed
+        jq '.daily={"2026-11-15":{rx:100,tx:200},"2026-12-01":{rx:7,tx:9},"2026-12-02":{rx:3,tx:4}}' "$MACHINE_TRAFFIC_FILE" > "$T/new"; mv "$T/new" "$MACHINE_TRAFFIC_FILE"
+        allow_status_reads
+        flock() { printf 'unexpected flock\n' >> "$T/unexpected"; return 99; }
+        before=$(config_snapshot)
+        main machine --json >"$T/machine" 2>"$T/err"
+        [ ! -s "$T/err" ]
+        jq -e 'keys==["available","complete","earliest","keep_days","next_reset","period_start","reset_day","rx","tx"] and .available==true and .rx==10 and .tx==13 and .complete==true and .earliest=="2026-11-15"' "$T/machine" >/dev/null
+        main status --json >"$T/status" 2>"$T/err"
+        [ ! -s "$T/err" ]
+        [ "$(jq -cS . "$T/machine")" = "$(jq -cS .machine "$T/status")" ]
+        [ "$(config_snapshot)" = "$before" ]
+        [ ! -e "$DOG_LOCK_FILE" ] ;;
+    cli-unavailable)
+        allow_status_reads
+        flock() { printf 'unexpected flock\n' >> "$T/unexpected"; return 99; }
+        for broken in __missing__ '{' '[]' '{"monthly":{"ifaces":{"ens3":{"rx_bytes":999,"tx_bytes":888}}}}' '{"daily":null}' '{"daily":{"2026-12-02":{"rx":"bad","tx":1}}}' '{} {}'; do
+            [ "$broken" = __missing__ ] || printf '%s\n' "$broken" > "$MACHINE_TRAFFIC_FILE"
+            before=$(config_snapshot)
+            main machine --json >"$T/machine" 2>"$T/err"
+            [ ! -s "$T/err" ]
+            jq -e '.available==false and .period_start=="2026-12-01" and .next_reset=="2027-01-01" and .reset_day==1 and .keep_days==400 and .rx==null and .tx==null and .earliest==null and .complete==false' "$T/machine" >/dev/null
+            main status --json >"$T/status" 2>"$T/err"
+            [ ! -s "$T/err" ]
+            [ "$(jq -cS . "$T/machine")" = "$(jq -cS .machine "$T/status")" ]
+            [ "$(config_snapshot)" = "$before" ]
+        done
+        [ ! -e "$DOG_LOCK_FILE" ] ;;
+    cli-empty-daily)
+        allow_status_reads
+        printf '{"daily":{}}\n' > "$MACHINE_TRAFFIC_FILE"
+        before=$(config_snapshot)
+        main machine --json > "$T/machine"
+        jq -e '.available==true and .rx==0 and .tx==0 and .earliest==null and .complete==false' "$T/machine" >/dev/null
+        main status --json > "$T/status"
+        [ "$(jq -cS . "$T/machine")" = "$(jq -cS .machine "$T/status")" ]
+        [ "$(config_snapshot)" = "$before" ] ;;
+    cli-defaults)
+        seed
+        jq 'del(.global.machine_reset_day,.global.data_retention_days)' "$CONFIG_FILE" > "$T/new"; mv "$T/new" "$CONFIG_FILE"
+        before=$(config_snapshot)
+        main machine --json | jq -e '.reset_day==1 and .keep_days==400' >/dev/null
+        [ "$(config_snapshot)" = "$before" ]
+        for keep in 1 30; do
+            jq --argjson keep "$keep" '.global.data_retention_days=$keep' "$CONFIG_FILE" > "$T/new"; mv "$T/new" "$CONFIG_FILE"
+            before=$(config_snapshot)
+            main machine --json | jq -e '.reset_day==1 and .keep_days==31' >/dev/null
+            [ "$(stats_retention_days)" = "$keep" ]
+            [ "$(config_snapshot)" = "$before" ]
+        done
+        resolved_config=$(realpath "$CONFIG_DIR")
+        [ "$resolved_config" = "$T/config" ] || exit 1
+        rm -rf -- "$resolved_config"
+        main machine --json >"$T/machine" 2>"$T/err"
+        jq -e '.reset_day==1 and .keep_days==400 and .available==false' "$T/machine" >/dev/null
+        [ ! -s "$T/err" ]
+        [ ! -e "$CONFIG_DIR" ] ;;
+    cli-text)
+        before=$(config_snapshot)
+        main machine > "$T/result"
+        grep -F '当前周期' "$T/result" >/dev/null
+        grep -F '2026-12-01' "$T/result" >/dev/null
+        grep -F '每月 1 日' "$T/result" >/dev/null
+        grep -F '400' "$T/result" >/dev/null
+        grep -F '尚无可用记录' "$T/result" >/dev/null
+        [ "$(config_snapshot)" = "$before" ]
+        seed; netdev 1050 2060 110 220; collect_machine_traffic
+        main machine > "$T/result"
+        grep -F '记录起点' "$T/result" >/dev/null
+        grep -F '2026-12-02' "$T/result" >/dev/null
+        grep -F '入' "$T/result" >/dev/null
+        grep -F '出' "$T/result" >/dev/null ;;
+    cli-hint)
+        seed
+        for day in 1 28 29 30 31; do
+            main machine --reset-day "$day" --json >"$T/out" 2>"$T/err"
+            jq -e --argjson day "$day" '.reset_day==$day' "$T/out" >/dev/null
+            count=$(grep -c '小月没有这一天，会在当月最后一天结算' "$T/err" || true)
+            if [ "$day" -ge 29 ]; then [ "$count" -eq 1 ]; else [ "$count" -eq 0 ]; fi
+        done ;;
+    cli-write-failure)
+        seed; main machine --json > "$T/control"
+        before_config=$(sha256sum "$CONFIG_FILE"); before_machine=$(sha256sum "$MACHINE_TRAFFIC_FILE")
+        mv() { return 1; }
+        rc=0; main machine --reset-day 15 --keep-days 500 --json >"$T/out" 2>"$T/err" || rc=$?
+        [ "$rc" -ne 0 ]
+        [ ! -s "$T/out" ]
+        [ "$(sha256sum "$CONFIG_FILE")" = "$before_config" ]
+        [ "$(sha256sum "$MACHINE_TRAFFIC_FILE")" = "$before_machine" ]
+        main machine --json | jq -e '.reset_day==1 and .keep_days==400' >/dev/null ;;
+    dashboard-unavailable)
+        flock() { printf 'unexpected flock\n' >> "$T/unexpected"; return 99; }
+        for broken in __missing__ '{"monthly":{"ifaces":{"ens3":{"rx_bytes":999,"tx_bytes":888}}}}' '{'; do
+            [ "$broken" = __missing__ ] || printf '%s\n' "$broken" > "$MACHINE_TRAFFIC_FILE"
+            before=$(config_snapshot)
+            show_dashboard >"$T/dashboard" 2>"$T/err"
+            grep -F '本机网卡' "$T/dashboard" >/dev/null
+            grep -F '暂无数据' "$T/dashboard" >/dev/null
+            [ ! -s "$T/err" ]
+            [ "$(config_snapshot)" = "$before" ]
+        done ;;
+    cli-first-save)
+        resolved_config=$(realpath "$CONFIG_DIR")
+        [ "$resolved_config" = "$T/config" ] || exit 1
+        rm -rf -- "$resolved_config"
+        flock() { printf 'unexpected flock\n' >> "$T/unexpected"; return 99; }
+        rc=0; main machine --reset-day 15 --keep-days 500 --json >"$T/out" 2>"$T/err" || rc=$?
+        [ "$rc" -eq 1 ]
+        [ ! -s "$T/out" ]
+        grep -Fx '尚未初始化，请先运行 dog 完成安装或迁移' "$T/err" >/dev/null
+        [ ! -e "$CONFIG_DIR" ]
+        [ ! -e "$MACHINE_TRAFFIC_FILE" ]
+        [ ! -e "$DOG_LOCK_FILE" ]
+        for flag in --reset-day --keep-days; do
+            rc=0; main machine "$flag" 0 --json >"$T/out" 2>"$T/err" || rc=$?
+            [ "$rc" -eq 2 ]
+            [ ! -s "$T/out" ]
+            [ -s "$T/err" ]
+            [ ! -e "$CONFIG_DIR" ]
+        done
+        main machine --json > "$T/result"
+        jq -e '.available==false and .reset_day==1 and .keep_days==400 and .rx==null and .tx==null' "$T/result" >/dev/null
+        [ ! -e "$CONFIG_DIR" ]
+        [ ! -s "$T/unexpected" ] ;;
     corrupt-raw-state)
         shopt -s nullglob
         raw_base='{"daily":{},"lifetime_raw":{"boot_id":"boot-a","ifaces":{"ens3":{"rx_bytes":1000,"tx_bytes":2000}}}}'

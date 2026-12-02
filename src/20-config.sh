@@ -7,7 +7,7 @@
 default_config_json() {
     jq -n --argjson schema "$CONFIG_SCHEMA" '{
         schema: $schema,
-        global: { billing_mode: "double", next_monitor_id: 1, data_retention_days: 400 },
+        global: { billing_mode: "double", next_monitor_id: 1, data_retention_days: 400, machine_reset_day: 1 },
         monitors: {},
         notifications: {
             telegram: { enabled: false, bot_token: "", chat_id: "", server_name: "",
@@ -90,6 +90,8 @@ else
       range(1; $iv | length) | select($iv[.].s <= $iv[. - 1].e) |
       "端口重叠：\($iv[. - 1].k) 与 \($iv[.].k)" ),
     (if ((.global.next_monitor_id // 1) | type) != "number" then "global.next_monitor_id 无效" else empty end),
+    (if (.global // {} | has("machine_reset_day")) and ((.global.machine_reset_day | day_ok) | not)
+     then "global.machine_reset_day 无效（1-31 整数）" else empty end),
     (.notifications // {} | to_entries[] | select(.key | IN("telegram","wecom")) |
       .key as $c | .value |
       (if ((.enabled // false) | type) != "boolean" then "\($c) 开关无效" else empty end),

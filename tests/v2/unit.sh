@@ -320,6 +320,8 @@ eq "2.2 配额提前告警" "$?" 0
 
 python3 "$ROOT/tests/status-json.py"
 eq "2.2 只读 JSON 状态" "$?" 0
+bash "$ROOT/tests/v2/machine-2.3.sh"
+eq "2.3 网卡每日记录与账单周期" "$?" 0
 
 echo "通过 $PASS，失败 $FAIL"
 [ "$FAIL" -eq 0 ]

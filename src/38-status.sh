@@ -40,7 +40,7 @@ status_monitor_period() {
 
 cli_status_json() {
     local config errors rt=null table=false drift=null cron=null today now rows='[]' id monitor period quota limit row
-    local current desired actual
+    local current desired actual machine
     config=$(jq -ce '.' "$CONFIG_FILE" 2>/dev/null) || { printf '无法读取有效配置：%s\n' "$CONFIG_FILE" >&2; return 1; }
     errors=$(jq -c "$CONFIG_VALIDATOR_JQ" <<< "$config" 2>/dev/null) || errors='["配置校验失败"]'
     if [ "$errors" != '[]' ]; then
@@ -86,8 +86,9 @@ cli_status_json() {
                     elif $pct != null and $pct >= 80 then "warn" else "ok" end)}') || return 1
         rows=$(jq -cn --argjson rows "$rows" --argjson row "$row" '$rows + [$row]') || return 1
     done < <(jq -r '.monitors | keys | sort_by(ltrimstr("m") | tonumber)[]' <<< "$config")
+    machine=$(machine_traffic_json) || return 1
     jq -cn --arg version "$SCRIPT_VERSION" --arg generated "$now" --argjson monitors "$rows" \
-        --argjson table "$table" --argjson drift "$drift" --argjson cron "$cron" \
-        '{schema:1,version:$version,generated_at:$generated,monitors:$monitors,
+        --argjson table "$table" --argjson drift "$drift" --argjson cron "$cron" --argjson machine "$machine" \
+        '{schema:1,version:$version,generated_at:$generated,monitors:$monitors,machine:$machine,
           health:{nft_table:$table,nft_drift:$drift,cron_in_sync:$cron}}'
 }

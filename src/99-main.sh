@@ -8,6 +8,10 @@ ${SCRIPT_NAME} v${SCRIPT_VERSION}
       dog list [--json]           列出监控项
       dog status                  打印状态报告（与推送内容相同：只含开启推送的监控项）
       dog status --json           只读 JSON 快照（包含全部监控项，不补写配置）
+      dog machine [--json]        查看网卡当前账单周期、用量与记录起点
+      dog machine --reset-day N [--keep-days D] [--json] [--yes]
+                                  网卡每月重置日 1-31，日记录保存 31-3650 天
+                                  保存天数同时用于监控项日统计
       dog add <端口> [--remark R]  添加监控项；"80,443" 为一项，"80;443" 为两项，"8000-8010" 为端口段
       dog edit <ID|端口> [选项]    修改监控项：
           --add P,P   --del P,P   --set P,P        增加 / 删除 / 整组替换端口（流量连续）
@@ -24,6 +28,30 @@ ${SCRIPT_NAME} v${SCRIPT_VERSION}
       --update [--force]  --uninstall [--keep-config]  --export [目录]  --import <文件>
       --dependencies check|install|owned|remove [--all] [--yes]  --logs  --version
 EOF
+}
+
+cli_machine() {
+    local day='' keep='' as_json=false data
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --reset-day|--keep-days)
+                [ "$#" -ge 2 ] && [ -n "$2" ] || { printf '%s 缺少参数\n' "$1" >&2; return 2; }
+                if [ "$1" = --reset-day ]; then day=$2; else keep=$2; fi
+                shift 2 ;;
+            --json) as_json=true; shift ;;
+            *) printf 'machine 不支持参数：%s\n' "$1" >&2; return 2 ;;
+        esac
+    done
+    machine_validate_options "$day" "$keep" || return "$?"
+    if [ -f "$CONFIG_FILE" ]; then
+        jq -e --argjson schema "$CONFIG_SCHEMA" '.schema == $schema' "$CONFIG_FILE" >/dev/null 2>&1 || {
+            printf '无法读取网卡配置，请先完成配置升级\n' >&2; return 1;
+        }
+        validate_config_file "$CONFIG_FILE" || return 1
+    fi
+    machine_set_config "$day" "$keep" || return "$?"
+    data=$(machine_traffic_json) || return 1
+    if [ "$as_json" = true ]; then printf '%s\n' "$data"; else machine_print_status "$data"; fi
 }
 
 # "monthly:1" 等简写 → 重置策略 JSON
@@ -124,6 +152,7 @@ main() {
         --dependencies) shift; dependency_cli "$@"; return ;;
         --uninstall) uninstall_dog "${2:-}"; return ;;
         --logs) show_operation_logs; return ;;   # 只读，不创建配置目录
+        machine) shift; cli_machine "$@"; return ;;
         status)
             if [ "${2:-}" = --json ]; then
                 [ "$#" -eq 2 ] || { printf 'status --json 不接受其他参数\n' >&2; return 2; }
