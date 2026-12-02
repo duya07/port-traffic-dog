@@ -3,7 +3,7 @@
 # shellcheck disable=SC1090
 set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-CASES=(period-dates daily-accumulate period-rollover reset-day-recompute incomplete-records retention-floor retention-config first-sample empty-daily boot-and-rollback legacy-upgrade null-daily physical-only write-failure corrupt-recover corrupt-read new-interface)
+CASES=(period-dates daily-accumulate period-rollover reset-day-recompute incomplete-records retention-floor retention-config first-sample empty-daily boot-and-rollback legacy-upgrade null-daily physical-only write-failure corrupt-recover corrupt-read new-interface corrupt-daily-entry corrupt-raw-state empty-daily-no-baseline reset-day-default)
 if [ "${1:-}" != --case ]; then
     failures=0
     for name in "${CASES[@]}"; do
@@ -83,6 +83,14 @@ case "$2" in
 31 2026-04-30 2026-04-30 2026-05-31
 15 2026-01-01 2025-12-15 2026-01-15
 08 2026-08-08 2026-08-08 2026-09-08
+29 2026-02-27 2026-01-29 2026-02-28
+29 2026-02-28 2026-02-28 2026-03-29
+30 2026-02-27 2026-01-30 2026-02-28
+30 2026-02-28 2026-02-28 2026-03-30
+29 2028-02-28 2028-01-29 2028-02-29
+29 2028-02-29 2028-02-29 2028-03-29
+30 2028-02-28 2028-01-30 2028-02-29
+30 2028-02-29 2028-02-29 2028-03-30
 EOF
         ;;
     daily-accumulate)
@@ -189,7 +197,7 @@ EOF
         done ;;
     corrupt-read)
         shopt -s nullglob
-        for broken in '{' '[]' 'null' '{"daily":[]}'; do
+        for broken in '{' '[]' 'null' '{"daily":[]}' '{"daily":{"2026-12-02":{"rx":"bad","tx":1}}}' '{"daily":{},"lifetime_raw":"bad"}' '{"daily":{},"lifetime_raw":{"boot_id":7,"ifaces":{}}}' '{} {}'; do
             printf '%s\n' "$broken" > "$MACHINE_TRAFFIC_FILE"
             before=$(sha256sum "$MACHINE_TRAFFIC_FILE")
             [ "$(machine_traffic_json 2>"$T/read-error")" = null ]
@@ -212,6 +220,74 @@ EOF
         printf 'boot-b\n' > "$T/boot-id"
         netdev 20 30 40 50; collect_machine_traffic
         jq -e '.daily["2026-12-02"]=={rx:150,tx:200}' "$MACHINE_TRAFFIC_FILE" >/dev/null ;;
+    corrupt-daily-entry)
+        shopt -s nullglob
+        netdev 1000 2000 100 200
+        printf '{"daily":{"2026-12-02":{"rx":0,"tx":1}}}\n' > "$MACHINE_TRAFFIC_FILE"
+        collect_machine_traffic
+        printf 'valid-daily-control: PASS\n'
+        expected_copies=0
+        for broken in '{"daily":{"2026-12-02":{"rx":"bad","tx":1}}}' '{"daily":{"2026-12-02":false}}' '{"daily":{"2026-12-02":{"rx":-1,"tx":1}}}' '{"daily":{"2026-12-02":{"rx":0.5,"tx":1}}}' '{} {}'; do
+            printf '%s\n' "$broken" > "$MACHINE_TRAFFIC_FILE"
+            cp "$MACHINE_TRAFFIC_FILE" "$T/broken-original"
+            collect_machine_traffic
+            summary | jq -e '.rx==0 and .tx==0' >/dev/null
+            copies=("$MACHINE_TRAFFIC_FILE".corrupt.*)
+            expected_copies=$((expected_copies + 1))
+            [ "${#copies[@]}" -eq "$expected_copies" ]
+            matched=0
+            for copy in "${copies[@]}"; do
+                if cmp -s "$T/broken-original" "$copy"; then matched=$((matched + 1)); fi
+            done
+            [ "$matched" -eq 1 ]
+            grep -F 'machine_traffic.json 无法解析' "$NOTIFY_LOG_FILE" >/dev/null
+        done ;;
+    corrupt-raw-state)
+        shopt -s nullglob
+        raw_base='{"daily":{},"lifetime_raw":{"boot_id":"boot-a","ifaces":{"ens3":{"rx_bytes":1000,"tx_bytes":2000}}}}'
+        printf '%s\n' "$raw_base" > "$MACHINE_TRAFFIC_FILE"
+        netdev 1000 2000 100 200; collect_machine_traffic
+        printf 'valid-raw-control: PASS\n'
+        expected_copies=0
+        for edit in '.lifetime_raw="bad"' '.lifetime_raw=[]' '.lifetime_raw=null' \
+            '.lifetime_raw.ifaces="bad"' '.lifetime_raw.ifaces=[]' '.lifetime_raw.ifaces=null' 'del(.lifetime_raw.ifaces)' \
+            '.lifetime_raw.ifaces.ens3="bad"' '.lifetime_raw.ifaces.ens3={}' \
+            '.lifetime_raw.ifaces.ens3.rx_bytes="bad"' '.lifetime_raw.ifaces.ens3.rx_bytes=-1' '.lifetime_raw.ifaces.ens3.rx_bytes=0.5' \
+            '.lifetime_raw.ifaces.ens3.tx_bytes="bad"' '.lifetime_raw.ifaces.ens3.tx_bytes=-1' '.lifetime_raw.ifaces.ens3.tx_bytes=0.5' \
+            '.lifetime_raw.boot_id=7' '.lifetime_raw.boot_id=false' '.lifetime_raw.boot_id=null' 'del(.lifetime_raw.boot_id)'; do
+            jq -c "$edit" <<< "$raw_base" > "$MACHINE_TRAFFIC_FILE"
+            cp "$MACHINE_TRAFFIC_FILE" "$T/broken-original"
+            collect_machine_traffic
+            summary | jq -e '.rx==0 and .tx==0' >/dev/null
+            copies=("$MACHINE_TRAFFIC_FILE".corrupt.*)
+            expected_copies=$((expected_copies + 1))
+            [ "${#copies[@]}" -eq "$expected_copies" ]
+            matched=0
+            for copy in "${copies[@]}"; do
+                if cmp -s "$T/broken-original" "$copy"; then matched=$((matched + 1)); fi
+            done
+            [ "$matched" -eq 1 ]
+            grep -F 'machine_traffic.json 无法解析' "$NOTIFY_LOG_FILE" >/dev/null
+        done ;;
+    empty-daily-no-baseline)
+        shopt -s nullglob
+        for raw in '{"daily":{}}' '{"daily":{},"lifetime_raw":{"boot_id":"","ifaces":{"ens3":{"rx_bytes":1000,"tx_bytes":2000}}}}'; do
+            printf '%s\n' "$raw" > "$MACHINE_TRAFFIC_FILE"
+            netdev 1000 2000 100 200; collect_machine_traffic
+            summary | jq -e '.rx==0 and .tx==0' >/dev/null
+            copies=("$MACHINE_TRAFFIC_FILE".corrupt.*)
+            [ "${#copies[@]}" -eq 0 ]
+            [ ! -e "$NOTIFY_LOG_FILE" ]
+            netdev 1050 2060 110 220; collect_machine_traffic
+            summary | jq -e '.rx==60 and .tx==80' >/dev/null
+        done ;;
+    reset-day-default)
+        for bad in 0 32 '"a"' null false 1.5; do
+            jq --argjson day "$bad" '.global.machine_reset_day=$day' "$CONFIG_FILE" > "$T/new"; mv "$T/new" "$CONFIG_FILE"
+            [ "$(machine_reset_day)" = 1 ]
+        done
+        jq 'del(.global.machine_reset_day)' "$CONFIG_FILE" > "$T/new"; mv "$T/new" "$CONFIG_FILE"
+        [ "$(machine_reset_day)" = 1 ] ;;
     *) printf 'unknown case: %s\n' "$2" >&2; exit 2 ;;
 esac
 [ ! -e "$T/unexpected" ]

@@ -5490,11 +5490,25 @@ machine_keep_days() {
     printf '%s\n' "$days"
 }
 
+# 采集与展示共用结构校验；缺失基准仍可作为首次采集处理。
+machine_read_data() {
+    jq -ces '
+        def bytes_ok: type == "number" and . >= 0 and floor == .;
+        def iface_ok: type == "object" and (.rx_bytes | bytes_ok) and (.tx_bytes | bytes_ok);
+        def raw_ok: type == "object" and (.boot_id | type) == "string" and
+          (.ifaces | type) == "object" and all(.ifaces[]; iface_ok);
+        select(length == 1) | .[0] |
+        select(type == "object" and (.daily == null or
+          ((.daily | type) == "object" and all(.daily[];
+            type == "object" and (.rx | bytes_ok) and (.tx | bytes_ok)))) and
+          ((has("lifetime_raw") | not) or (.lifetime_raw | raw_ok)))' "$MACHINE_TRAFFIC_FILE" 2>/dev/null
+}
+
 # 只读快照；旧 monthly 完全不参与计算，无文件时返回 null。
 machine_traffic_json() {
     [ -f "$MACHINE_TRAFFIC_FILE" ] || { printf 'null\n'; return 0; }
     local data today day keep start next
-    data=$(jq -ce 'select(type == "object" and (.daily == null or (.daily | type) == "object"))' "$MACHINE_TRAFFIC_FILE" 2>/dev/null) || { printf 'null\n'; return 0; }
+    data=$(machine_read_data) || { printf 'null\n'; return 0; }
     today=$(get_current_date) || return 1
     day=$(machine_reset_day) || return 1
     keep=$(machine_keep_days) || return 1
@@ -5525,7 +5539,7 @@ collect_machine_traffic() (
     keep=$(machine_keep_days) || return 1
     cutoff=$(add_days_to_date "$today" "-$keep") || return 1
     if [ -f "$MACHINE_TRAFFIC_FILE" ]; then
-        if ! data=$(jq -ce 'select(type == "object" and (.daily == null or (.daily | type) == "object"))' "$MACHINE_TRAFFIC_FILE" 2>/dev/null); then
+        if ! data=$(machine_read_data); then
             # 坏文件留副本后重新建基准，避免每分钟解析失败而永久停采。
             local corrupt_copy
             corrupt_copy=$(mktemp "$MACHINE_TRAFFIC_FILE.corrupt.$(date +%Y%m%d%H%M%S).XXXXXX") || return 1
@@ -5534,9 +5548,9 @@ collect_machine_traffic() (
             data='{}'
         fi
     fi
-    # 2.2 升级或首次安装：只刷新基准，不迁移 monthly，不计升级前的采样间隔。
-    # 已有 daily={} 仍按正常增量处理，不能再次丢掉这轮流量。
-    if jq -e '.daily == null' <<< "$data" >/dev/null; then first_run=true; fi
+    # 2.2 升级、首次安装或缺少基准时只刷新基准，不迁移 monthly。
+    # 已有 daily={} 且有有效基准时仍按正常增量处理，不能丢掉这轮流量。
+    if jq -e '.daily == null or .lifetime_raw == null or .lifetime_raw.boot_id == ""' <<< "$data" >/dev/null; then first_run=true; fi
 
     local last_boot_id new_data="$data" samples=0
     last_boot_id=$(jq -r '.lifetime_raw.boot_id // ""' <<< "$data") || return 1
