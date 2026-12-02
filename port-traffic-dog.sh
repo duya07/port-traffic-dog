@@ -2887,20 +2887,26 @@ monitor_set_remark() {
 
 # 设置配额：$2 为 "300GB" 之类或 0（取消）。
 monitor_set_quota() {
-    local id="$1" limit="$2" rc=0 enabled=true
+    local id="$1" limit="$2" rc=0 enabled=true bytes=0 old_bytes=0 old_limit old_enabled changed=true
     if [ "$limit" = "0" ]; then
         limit=unlimited
         enabled=false
     else
         validate_quota "$limit" || { dog_error "配额格式无效，示例：500GB、1.5TB、800MB"; return 1; }
         limit="${limit^^}"
+        bytes=$(parse_size_to_bytes "$limit") || return 1
     fi
     dog_lock || return 75
+    old_enabled=$(mget "$id" .quota.enabled false) || { dog_unlock; return 1; }
+    old_limit=$(mget "$id" .quota.monthly_limit unlimited) || { dog_unlock; return 1; }
+    if [ "$old_enabled" = true ] && [ "$old_limit" != unlimited ]; then
+        old_bytes=$(parse_size_to_bytes "$old_limit") || { dog_unlock; return 1; }
+    fi
+    if [ "$old_enabled" = "$enabled" ] && [ "$old_bytes" = "$bytes" ]; then changed=false; fi
     config_update '
-        .monitors[$id].quota as $old |
         .monitors[$id].quota |= (.enabled = $enabled | .monthly_limit = $limit) |
-        if .monitors[$id].quota != $old then del(.notifications.quota_alerts.state[$id]) else . end
-    ' --arg id "$id" --argjson enabled "$enabled" --arg limit "$limit" || rc=1
+        if $changed then del(.notifications.quota_alerts.state[$id]) else . end
+    ' --arg id "$id" --argjson enabled "$enabled" --arg limit "$limit" --argjson changed "$changed" || rc=1
     [ "$rc" -eq 0 ] && { nft_sync_monitor "$id" || rc=1; }
     dog_unlock
     dog_log_event quota_apply "$rc" "id=$id"

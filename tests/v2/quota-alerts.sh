@@ -5,7 +5,7 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 if [ "${1:-}" != --case ]; then
     failures=0
-    for name in thresholds partial-failure skip reset cycle-change period-stable quota-edit billing-edit reset-policy-edit reuse topology upgrade upgrade-first-tick menu concurrency validation; do
+    for name in thresholds partial-failure skip reset cycle-change period-stable quota-edit quota-equivalent billing-edit reset-policy-edit reuse topology upgrade upgrade-first-tick menu concurrency validation; do
         if bash "$0" --case "$name"; then echo "PASS $name"; else echo "FAIL $name"; failures=$((failures + 1)); fi
     done
     echo "quota-alerts: failures=$failures"
@@ -181,6 +181,36 @@ case "$2" in
         monitor_set_quota m1 0
         jq -e '.notifications.quota_alerts.state | has("m1") | not' "$CONFIG_FILE" >/dev/null
         tick; check_count 2 ;;
+    quota-equivalent)
+        config_update '.notifications.wecom.enabled=true'
+        while read -r old_limit new_limit; do
+            config_update 'del(.notifications.quota_alerts.state.m1)'
+            : > "$T/sent"
+            : > "$T/attempts"
+            monitor_set_quota m1 "$old_limit"
+            bytes=$(parse_size_to_bytes "$old_limit")
+            echo "$((bytes * 96 / 100 / 2))" > "$T/bytes"
+            tick
+            check_count 4
+            sent=$(jq -cS '.notifications.quota_alerts.state.m1' "$CONFIG_FILE")
+            [ "$(parse_size_to_bytes "$new_limit")" = "$bytes" ]
+            monitor_set_quota m1 "$new_limit"
+            [ "$(mget m1 .quota.monthly_limit)" = "${new_limit^^}" ]
+            if [ "$(jq -cS '.notifications.quota_alerts.state.m1' "$CONFIG_FILE")" != "$sent" ]; then
+                echo "同字节配额 $old_limit → $new_limit 清空了已发送档位" >&2
+                exit 1
+            fi
+            tick
+            check_count 4
+        done <<'PAIRS'
+1GB 1024MB
+1024MB 1GB
+1.5TB 1536GB
+1536GB 1.5T
+1MB 1024KB
+0.1GB 102.4MB
+PAIRS
+        ;;
     billing-edit)
         tick; sent_count 'telegram 80' 1
         monitor_set_billing m1 double
