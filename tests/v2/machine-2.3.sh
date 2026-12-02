@@ -477,7 +477,7 @@ EOF
     corrupt-daily-key-read)
         flock() { printf 'unexpected flock\n' >> "$T/unexpected"; return 99; }
         allow_status_reads
-        for key in not-a-date 2026-13-01 2026-00-10 2026-02-30 2026-02-29 1900-02-29 2100-02-29 2026-04-31 2026-12-00 2026-12-32 2026-2-02 26-12-02 2026-12-02suffix ''; do
+        for key in not-a-date 2026-13-01 2026-00-10 2026-02-30 2026-02-29 1900-02-29 2100-02-29 2026-04-31 2026-12-00 2026-12-32 2026-2-02 26-12-02 2026-12-02suffix '' $'2026-12-02\n'; do
             seed
             jq --arg key "$key" '.daily={($key):{rx:5,tx:6}}' "$MACHINE_TRAFFIC_FILE" > "$T/new"; mv "$T/new" "$MACHINE_TRAFFIC_FILE"
             before=$(config_snapshot)
@@ -500,7 +500,7 @@ EOF
         [ "${#copies[@]}" -eq 0 ]
         [ ! -e "$NOTIFY_LOG_FILE" ]
         printf 'valid-calendar-empty-ifaces-control: PASS\n'
-        for key in not-a-date 2026-13-01 2026-00-10 2026-02-30 2026-02-29 1900-02-29 2100-02-29 2026-04-31 2026-12-00 2026-12-32 2026-2-02 26-12-02 2026-12-02suffix ''; do
+        for key in not-a-date 2026-13-01 2026-00-10 2026-02-30 2026-02-29 1900-02-29 2100-02-29 2026-04-31 2026-12-00 2026-12-32 2026-2-02 26-12-02 2026-12-02suffix '' $'2026-12-02\n'; do
             seed
             jq --arg key "$key" '.daily={($key):{rx:5,tx:6}}' "$MACHINE_TRAFFIC_FILE" > "$T/new"; mv "$T/new" "$MACHINE_TRAFFIC_FILE"
             cp "$MACHINE_TRAFFIC_FILE" "$T/expected-bad"
@@ -516,6 +516,13 @@ EOF
             jq -e '.daily["2026-12-02"]=={rx:70,tx:80}' "$MACHINE_TRAFFIC_FILE" >/dev/null
         done ;;
     menu-select-machine)
+        jq -e '.monitors == {}' "$CONFIG_FILE" >/dev/null
+        before=$(config_snapshot)
+        menu_quota_reset < <(printf 'n\n\n\n') >"$T/menu" 2>"$T/err"
+        grep -F '本机网卡账单周期' "$T/menu" >/dev/null
+        [ ! -s "$T/err" ]
+        [ "$(config_snapshot)" = "$before" ]
+        printf 'zero-monitor-full-menu-control: PASS\n'
         for answer in n N; do
             select_monitor '测试' true <<< "$answer" >"$T/id" 2>"$T/menu"
             [ "$(cat "$T/id")" = n ]

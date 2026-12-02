@@ -45,7 +45,7 @@ machine_read_data() {
     jq -ces '
         def bytes_ok: type == "number" and . >= 0 and floor == .;
         def date_key_ok:
-          if test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$") then
+          if length == 10 and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$") then
             (.[0:4] | tonumber) as $yr | (.[5:7] | tonumber) as $mo | (.[8:10] | tonumber) as $dy |
             if $mo < 1 or $mo > 12 then false else
               [31,(if ($yr % 400 == 0 or ($yr % 4 == 0 and $yr % 100 != 0)) then 29 else 28 end),31,30,31,30,31,31,30,31,30,31][$mo - 1] as $days |
