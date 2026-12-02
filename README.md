@@ -1,5 +1,7 @@
 # port-traffic-dog
 
+简体中文 | [English](README.en.md)
+
 端口流量监控、配额、到期封锁与限速脚本（单文件 Bash，基于 nftables + tc）。
 
 - 上游来源：<https://github.com/zywe03/realm-xwPF>（`port-traffic-dog.sh` 与 `notifications/`）
