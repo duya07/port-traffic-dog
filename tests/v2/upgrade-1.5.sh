@@ -331,7 +331,12 @@ while [ "$#" -gt 0 ]; do
     case "$1" in
         -o) out="$2"; shift ;;
         https://*) url="$1" ;;
-        -K) echo 'unexpected notification' >> "$PTD_UNEXPECTED_SEND"; exit 1 ;;
+        -K)
+            if [ "${PTD_UPGRADE_NOTIFY_OK:-0}" = 1 ]; then
+                cat >/dev/null
+                printf '{"errcode":0}'; exit 0
+            fi
+            echo 'unexpected notification' >> "$PTD_UNEXPECTED_SEND"; exit 1 ;;
     esac
     shift
 done
@@ -340,7 +345,7 @@ CURL
 chmod +x "$T/stub/curl"
 target_version=$(awk -F'"' '/^readonly SCRIPT_VERSION=/ { print $2; exit }' "$ROOT/port-traffic-dog.sh")
 [[ "$target_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { bad "无法读取目标版本"; exit 1; }
-for previous in 2.0.0 2.1.0; do
+for previous in 2.0.0 2.1.0 2.2.0; do
     for method in update migrate; do
         echo "# $previous → $target_version ($method)"
         nft delete table inet port_traffic_monitor 2>/dev/null || true
@@ -354,14 +359,27 @@ for previous in 2.0.0 2.1.0; do
         bash /usr/local/bin/port-traffic-dog.sh edit m1 --quota 1KB >> "$T/modern.out" 2>&1 || { bad "$previous 设置配额失败"; continue; }
         jq '.monitors.m1.remark="合成节点\"A" | .monitors.m1.expiry_date="2099-12-31" |
             .notifications.wecom += {enabled:true,webhook_url:"https://example.invalid/wecom"}' /etc/port-traffic-dog/config.json > "$T/modern.json"
-        if [ "$previous" = 2.1.0 ]; then jq '.monitors.m2.notify=false' "$T/modern.json" > /etc/port-traffic-dog/config.json; else cp "$T/modern.json" /etc/port-traffic-dog/config.json; fi
+        if [ "$previous" != 2.0.0 ]; then jq '.monitors.m2.notify=false' "$T/modern.json" > /etc/port-traffic-dog/config.json; else cp "$T/modern.json" /etc/port-traffic-dog/config.json; fi
         printf '{"schema":2,"monitors":{"m1":{"last":null,"daily":{"2026-11-29":{"in":123,"out":45}}}}}\n' > /etc/port-traffic-dog/traffic_stats.json
         # 2 个 250 字节的 IPv4 UDP 包，双向计费为 1000/1024，跨过 80% 和 90%。
         send_udp 8443 222 2 || { bad "$previous $method 发送测试流量失败"; continue; }
         if ! before_in=$(nft_bytes ptd_m1_in) || [ "$before_in" != 500 ]; then
             bad "$previous $method 升级前未取得预期计数（500 字节）"; continue
         fi
-        before_cfg=$(jq -Sc . /etc/port-traffic-dog/config.json) || { bad "$previous $method 配置不可读"; continue; }
+        if [ "$previous" = 2.2.0 ]; then
+            jq -e '.notifications.quota_alerts.state=={}' /etc/port-traffic-dog/config.json >/dev/null || { bad "$previous $method 旧版空告警状态对照异常"; continue; }
+            printf '%s\n' '# 2.2 empty state control: PASS'
+            PTD_UPGRADE_NOTIFY_OK=1 bash /usr/local/bin/port-traffic-dog.sh --tick > "$T/modern.out" 2>&1 || { bad "$previous $method 旧版真实 tick 失败"; continue; }
+            jq -e '(.notifications.quota_alerts.state.m1.sent.wecom["80"]|type)=="string" and (.notifications.quota_alerts.state.m1.sent.wecom["90"]|type)=="string"' /etc/port-traffic-dog/config.json >/dev/null || { bad "$previous $method 旧版未记录真实成功告警"; continue; }
+            before_alert_state=$(jq -Sc .notifications.quota_alerts.state /etc/port-traffic-dog/config.json) || { bad "$previous $method 原告警状态不可读"; continue; }
+            printf '%s\n' '# 2.2 real tick claimed both levels: PASS'
+        fi
+        before_cfg=$(jq -Sc 'del(.notifications.quota_alerts)' /etc/port-traffic-dog/config.json) || { bad "$previous $method 配置不可读"; continue; }
+        before_alert_settings=$(jq -Sc '.notifications.quota_alerts // {} | del(.state)' /etc/port-traffic-dog/config.json) || { bad "$previous $method 提前告警配置不可读"; continue; }
+        if [ "$previous" = 2.2.0 ]; then
+            printf '%s\n' '{"monthly":{"ifaces":{"synthetic0":{"rx_bytes":7001,"tx_bytes":9001}},"reset_at":1600000000},"lifetime_raw":{"boot_id":"synthetic-boot","ifaces":{}}}' > /etc/port-traffic-dog/machine_traffic.json
+            before_monthly=$(jq -Sc .monthly /etc/port-traffic-dog/machine_traffic.json) || { bad "$previous $method 旧网卡记录不可读"; continue; }
+        fi
         : > "$PTD_UNEXPECTED_SEND"
         if [ "$method" = update ]; then
             bash /usr/local/bin/port-traffic-dog.sh --update --force > "$T/modern.out" 2>&1
@@ -371,12 +389,30 @@ for previous in 2.0.0 2.1.0; do
         rc=$?
         [ "$rc" -eq 0 ] && [ "$(installed_version)" = "$target_version" ] && ok "$previous $method 升级到 $target_version" || bad "$previous $method 升级失败 rc=$rc"
         [ "$(jq -Sc 'del(.notifications.quota_alerts)' /etc/port-traffic-dog/config.json)" = "$before_cfg" ] && ok "$previous $method 原有配置/notify 保留" || bad "$previous $method 原有配置改变"
+        if [ "$previous" = 2.2.0 ]; then
+            [ "$(jq -Sc '.notifications.quota_alerts | del(.state)' /etc/port-traffic-dog/config.json)" = "$before_alert_settings" ] &&
+                ok "$previous $method 原提前告警开关/阈值保留" || bad "$previous $method 提前告警设置改变"
+            [ "$(jq -Sc .monthly /etc/port-traffic-dog/machine_traffic.json)" = "$before_monthly" ] &&
+                ok "$previous $method 旧网卡累计保留" || bad "$previous $method 旧网卡累计改变"
+            machine_before=$(sha256sum /etc/port-traffic-dog/machine_traffic.json)
+            bash /usr/local/bin/port-traffic-dog.sh machine --json > "$T/machine.json" 2> "$T/machine.err" &&
+                jq -e '.reset_day == 1 and .keep_days == 400 and .available == false and
+                    .complete == false and .rx == null and .tx == null and .earliest == null' "$T/machine.json" >/dev/null &&
+                [ ! -s "$T/machine.err" ] && [ "$(sha256sum /etc/port-traffic-dog/machine_traffic.json)" = "$machine_before" ] &&
+                ok "$previous $method 缺省网卡配置只读可用" || bad "$previous $method 缺省网卡配置错误或查询写文件"
+        fi
         [ "$(nft_bytes ptd_m1_in)" = "$before_in" ] && ok "$previous $method 计数无损" || bad "$previous $method 计数改变"
         jq -e '.monitors.m1.daily["2026-11-29"] == {in:123,out:45}' /etc/port-traffic-dog/traffic_stats.json >/dev/null && ok "$previous $method 历史统计保留" || bad "$previous $method 历史统计改变"
         [ "$(grep -c -- '--tick' "$T/crontab")" -eq 1 ] && grep -q backup.sh "$T/crontab" && ok "$previous $method cron 唯一且用户行保留" || bad "$previous $method cron 改变"
-        jq -e '.notifications.quota_alerts.state | keys == ["m1"] and .m1.sent.wecom == {"80":true,"90":true}' /etc/port-traffic-dog/config.json >/dev/null &&
-            bash /usr/local/bin/port-traffic-dog.sh --tick > "$T/modern.out" 2>&1 && [ ! -s "$PTD_UNEXPECTED_SEND" ] &&
-            ok "$previous $method 已登记两个档位，更新及首次 tick 均未补发" || bad "$previous $method 档位登记失败或触发补发"
+        if [ "$previous" = 2.2.0 ]; then
+            [ "$(jq -Sc .notifications.quota_alerts.state /etc/port-traffic-dog/config.json)" = "$before_alert_state" ] &&
+                bash /usr/local/bin/port-traffic-dog.sh --tick > "$T/modern.out" 2>&1 && [ ! -s "$PTD_UNEXPECTED_SEND" ] &&
+                ok "$previous $method 原告警认领保留且升级后未重复发送" || bad "$previous $method 原告警状态改变或重复发送"
+        else
+            jq -e '.notifications.quota_alerts.state | keys == ["m1"] and .m1.sent.wecom == {"80":true,"90":true}' /etc/port-traffic-dog/config.json >/dev/null &&
+                bash /usr/local/bin/port-traffic-dog.sh --tick > "$T/modern.out" 2>&1 && [ ! -s "$PTD_UNEXPECTED_SEND" ] &&
+                ok "$previous $method 已登记两个档位，更新及首次 tick 均未补发" || bad "$previous $method 档位登记失败或触发补发"
+        fi
         post_cron_before=$(crontab -l) || { bad "$previous $method 无法读取重跑前 cron"; continue; }
         post_cfg_before=$(jq -Se . /etc/port-traffic-dog/config.json) || { bad "$previous $method 无法读取重跑前配置"; continue; }
         bash /usr/local/bin/port-traffic-dog.sh --post-update > "$T/modern.out" 2>&1 &&

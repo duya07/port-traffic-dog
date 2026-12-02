@@ -3,6 +3,7 @@
 端口流量监控、配额、到期封锁与限速脚本（单文件 Bash，基于 nftables + tc）。
 
 - 上游来源：<https://github.com/zywe03/realm-xwPF>（`port-traffic-dog.sh` 与 `notifications/`）
+- 2.3.0 本机网卡按每日记录和账单日计算用量，可在菜单 4 输入 `n` 或用 `dog machine` 设置重置日与保存天数；升级后的网卡记录从首次采集时开始。
 - 2.2.0 加强升级回滚和计数灾备，改善窄屏和异常状态显示，加入只读 `dog status --json`、80%/90% 配额提前告警，以及与 TrafficCop Lite 2.1 共用的定时任务锁。
 - 2.0 是一次核心重写：监控项改用稳定 ID，**已有监控项可以直接增删端口而不丢流量**；从 1.5.x 原地升级会无损迁移计数、配额与设置。
 - 2.1：界面重排（主菜单两组竖排编号、监控项表格按显示宽度对齐、子菜单统一样式），可以**按监控项关闭推送**（见“6) 通知”）。
@@ -38,9 +39,9 @@ wget -O alpine-port-traffic-dog-preinstall.sh https://raw.githubusercontent.com/
 sh alpine-port-traffic-dog-preinstall.sh
 ```
 
-## 2) 升级到 2.2.0
+## 2) 升级到 2.3.0
 
-已验证从 1.5.23、2.0.0 和 2.1.0 升级。自定义版早于 1.5.x 时，请先升到 1.5.23。
+已验证从 1.5.23、2.0.0、2.1.0 和 2.2.0 升级。自定义版早于 1.5.x 时，请先升到 1.5.23。
 
 1. 用已安装版本的更新菜单或 `dog --update` 安装新脚本，再由新版执行迁移与恢复。`telegram.sh` 和 `wecom.sh` 供 1.5.x 更新器检查，2.x 使用内置通知。
 2. 运行 `migrate-to-custom.sh`。此入口也支持旧版上游 1.4.x/1.5.x。
@@ -61,7 +62,7 @@ sh alpine-port-traffic-dog-preinstall.sh
 - 迁移前快照保存在 `/etc/port-traffic-dog/backups/migrate-1.5-<时间>.<随机后缀>/`，包含原配置、定时任务、nft 表、计数灾备、历史和通知目录中已有的内容。
 - 上游 1.4.x 的端口组计数无法逐项拆分，只能使用 `traffic_data.json` 中的值；`migrate-to-custom.sh` 会先提示再继续。
 
-回退到 1.5.x（不常用）：先用迁移备份里的 `crontab.txt` 恢复定时任务，删除 `inet port_traffic_monitor` 表，把迁移备份里的文件放回 `/etc/port-traffic-dog/`、装回 1.5.x 脚本，再运行 `port-traffic-dog.sh --restore-nft-runtime`。想保留升级后产生的流量，需先把 2.2 的原始计数（`dog list --json`）乘以计费倍率写进 `traffic_data.json`。
+回退到 1.5.x（不常用）：先用迁移备份里的 `crontab.txt` 恢复定时任务，删除 `inet port_traffic_monitor` 表，把迁移备份里的文件放回 `/etc/port-traffic-dog/`、装回 1.5.x 脚本，再运行 `port-traffic-dog.sh --restore-nft-runtime`。想保留升级后产生的流量，需先把 2.x 的原始计数（`dog list --json`）乘以计费倍率写进 `traffic_data.json`。
 
 ## 3) 使用
 
@@ -70,6 +71,9 @@ sh alpine-port-traffic-dog-preinstall.sh
 ```text
 dog list [--json]                     列出监控项
 dog status                            打印状态报告（与推送内容相同，不发送）
+dog status --json                     只读监控项、规则健康和本机网卡 JSON
+dog machine [--json]                  当前网卡账单周期、用量、记录起点
+dog machine --reset-day 15 --keep-days 400 [--yes]  设置网卡重置日和共享保存天数
 dog add 8080                          一个端口
 dog add 80,443 --remark web           一个监控项包含多个端口
 dog add "80;443"                      两个监控项
@@ -95,6 +99,16 @@ dog edit m1 --notify off              不出现在状态推送中（默认 on；
 每项包含 `id`、`ports`、`remark`、`billing_mode`、`in_bytes`、`out_bytes`、`used_bytes`、`quota_bytes`、`used_percent`、`period_start`、`period_end`、`expiry_date`、`bandwidth_limit`、`notify`、`state`。入站/出站是原始整数计数，`used_bytes` 是按计费倍率计算的合计；无配额时阈值和百分比为 `null`，无自动重置时 `period_end` 为 `null`。`state` 只看配额与到期，优先为到期 `expired`、达到配额 `over`、用量达到80%的 `warn`，其余为 `ok`，不受规则或 cron 漂移影响。nft 不可读时仍输出对象：`nft_table=false`、`nft_drift=null`，未知的计数、用量与百分比均为 `null`，`state=unknown`（已到期仍为 `expired`）；单项计数器缺失时，同样保留未知值，避免误报零用量。表可读时 `nft_drift` 为是否存在规则漂移的布尔值；crontab 读不到时 `cron_in_sync=null`，可读时为是否一致的布尔值。普通 `dog status` 和 `dog list --json` 保持原格式。字节数为 JSON 整数，超过 `2^53` 时精度无法保证。
 
 菜单分两组，编号竖排：左列“监控项”——1 添加、2 改端口、3 删除、4 配额与重置、5 带宽限制、6 到期日、7 计费与备注、8 立即重置、9 通知；右列“系统维护”——10 自检/修复、11 TC 冲突处理、12 IP Guard、13 依赖管理、14 导入导出、15 操作日志、16 更新、17 卸载（编号与 2.0 相同）。终端宽度不够两列时自动改为单列；监控项表格宽屏显示用量条，较窄时只显示百分比，再窄时每项占两行。
+
+### 本机网卡账单周期
+
+本机网卡用量来自所有物理网卡的原始入站、出站增量，按北京时间每天记入 `machine_traffic.json`。默认每月 1 日开始一个周期。在菜单 4 输入 `n`（没有监控项也能进入），或运行 `dog machine --reset-day 15 --keep-days 400`，可按服务商的账单日设置。重置日范围 1–31，小月取月末。改日后按已有每日记录重新求和。主界面显示周期起始日和每月重置日，记录起点较晚时另显示“自 MM-DD 起有记录”。
+
+保存天数可设为 31–3650，默认 400，同时用于监控项和网卡的日统计。旧配置设为 1–30 时，网卡至少保留 31 天，监控项沿用原值。手工配置大于 3650 时，网卡展示与采集都按 3650 处理，监控项沿用配置值。菜单回车保留原值。尚未安装或迁移时，设置请求会提示先运行 `dog`，查询可读取默认网卡配置。
+
+升级时保留旧 `.monthly`，首次采集只建立读数基准，此后的增量进入每日记录。升级当期用量可能偏少，最早记录日晚于周期起点时会标明起点。修改重置日会使用已有日记录重新计算。导出包含配置中的重置日和保存天数。更新备份与回滚包含整个网卡文件。
+
+`dog machine --json` 与 `dog status --json` 中的 `machine` 对象相等。`period_start` 和 `next_reset` 分别给出周期起始日和下次重置日，`reset_day` 与 `keep_days` 给出重置日和保存天数。`rx`、`tx` 是周期原始入出字节，`earliest` 是最早记录日，`complete` 表示该日不晚于周期起点。没有可用记录时仍给出配置字段，`available` 和 `complete` 均为 `false`，`rx`、`tx` 和 `earliest` 均为 `null`。每日记录为空对象时，`available` 为 `true`，字节为 0，`earliest` 为 `null`。查询只读取已有文件。
 
 ### 维护命令
 
@@ -124,7 +138,7 @@ dog edit m1 --notify off              不出现在状态推送中（默认 on；
 
 - 出向：nft 给命中端口的包打 fw mark（`0x50000000 | minor<<12`，只占高 20 位，保留低 12 位给其他程序），`tc` fw 过滤器送进该监控项的 HTB 类（`1:4001` 起）。入向：通过 `ifb0` 重定向，每个端口 8 条 flower 过滤器。增删端口时出向随 nft map 自动生效，入向过滤器同步重建。
 - 与 [TrafficCop Lite](https://github.com/duya07/trafficcop-lite)（NTC）共用统一 HTB：NTC 管 `1:1` 整机上限和 `1:30` 默认类，Dog 管端口子类；改同一张网卡的 TC 时共用 `/run/lock/traffic-tools-tc.lock`。Dog 在锁内把限速类写进 `/etc/port-traffic-dog/tc-interop.json`（`traffic-tools-dog-classes-v1`）供 NTC 核对。
-- Dog 2.2 与 NTC 2.1 读改写 root crontab 时共用 `/run/lock/traffic-tools-crontab.lock`，等待最多 30 秒；先持有各自的锁，再获取共享锁，只在锁内读取、合并并写回 crontab。更新或迁移失败时只恢复 Dog 自己的任务，保留其他工具新增的行。测试可用 `TRAFFIC_TOOLS_CRONTAB_LOCK_FILE` 覆写路径。混用旧版本时，旧版仍按原方式写入，不能获得这层互斥保护。
+- Dog 2.2 及以上与 NTC 2.1 读改写 root crontab 时共用 `/run/lock/traffic-tools-crontab.lock`，等待最多 30 秒；先持有各自的锁，再获取共享锁，只在锁内读取、合并并写回 crontab。更新或迁移失败时只恢复 Dog 自己的任务，保留其他工具新增的行。测试可用 `TRAFFIC_TOOLS_CRONTAB_LOCK_FILE` 覆写路径。混用旧版本时，旧版仍按原方式写入，不能获得这层互斥保护。
 - **Dog 2.0 设置限速需要 NTC 1.2.0+**；检测到旧版 NTC 会拒绝并提示先升级。
 - 外部程序改了 root qdisc 时，普通操作和开机恢复都拒绝覆盖，需在菜单 11 确认后重建。**不要与上游原版 TrafficCop 的 TC 模式同时运行**：它在流量正常时每分钟删除网卡 root qdisc。
 - 可选的 `traffic-tools-tc-recovery.service`（Dog/NTC 共用，默认不启用）在开机网络就绪后恢复一次。
@@ -155,6 +169,7 @@ dog edit m1 --notify off              不出现在状态推送中（默认 on；
   config.json                        配置（schema 2）
   traffic_data.json                  计数灾备
   traffic_stats.json                 自然日统计
+  machine_traffic.json               网卡每日统计、读数基准与保留的旧累计
   reset_history.json                 重置历史
   tc-interop.json                    给 NTC 的限速类清单
   tc-root-qdisc.owner                Dog 创建的 root qdisc 归属标记
@@ -180,11 +195,12 @@ sudo crontab -l | grep -E 'port-traffic-dog' || echo "cron 已清理"
 ```bash
 tools/build.sh
 bash tests/v2/unit.sh                 # 纯函数
+bash tests/v2/machine-2.3.sh          # 网卡采集、周期、只读 CLI 与菜单（外部命令桩）
 sudo bash tests/v2/core.sh            # unshare -n 中跑真实 nft
-sudo bash tests/v2/upgrade-1.5.sh     # 私有挂载中验证 1.5.23、2.0.0、2.1.0 更新与迁移
+sudo bash tests/v2/upgrade-1.5.sh     # 私有挂载中验证 1.5.23、2.0.0、2.1.0、2.2.0 更新与迁移
 bash tests/logging.sh; python3 tests/dependencies.py; python3 tests/menu-layout.py; bash tests/ip-guard-regression.sh
 ```
 
 真实 TC 测试（会让内核加载 ifb/sch_htb 等全局模块）只在可丢弃的测试机上跑，入口在 TrafficCop Lite 的 `tests/integration-netns.sh`（`DOG_SCRIPT=…/port-traffic-dog.sh`）。
 
-发布时运行 `tools/release.sh v2.2.0` 生成 `dist/port-traffic-dog.sh`、`dist/port-ip-guard.sh`、`dist/SHA256SUMS`，再用 `gh release create v2.2.0 dist/*` 上传。`--update` 与 `migrate-to-custom.sh` 只接受与 `SHA256SUMS` 一致的 Release 资产。
+发布时运行 `tools/release.sh v2.3.0` 生成 `dist/port-traffic-dog.sh`、`dist/port-ip-guard.sh`、`dist/SHA256SUMS`，再用 `gh release create v2.3.0 dist/*` 上传。`--update` 与 `migrate-to-custom.sh` 只接受与 `SHA256SUMS` 一致的 Release 资产。
