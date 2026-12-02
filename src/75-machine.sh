@@ -1,109 +1,124 @@
+# 下面三个 PORT_TRAFFIC_DOG_MACHINE_* 读路径覆盖只供测试夹具使用；绝不写入这些路径。
 list_machine_interfaces() {
-    # 只取有 device 链接的真物理网卡。隧道（warp、wg*）、网桥（docker0、br-*）、
-    # veth、lo、ifb 都没有这个链接——用黑名单会漏掉非标准命名的隧道接口，
-    # 导致同一条流量在物理网卡和隧道上被重复计数。
+    # 只取有 device 链接的真物理网卡。隧道、网桥、veth、lo、ifb 不参与，避免重复计数。
     local path iface
-    for path in /sys/class/net/*; do
+    for path in "${PORT_TRAFFIC_DOG_MACHINE_SYS_NET_DIR:-/sys/class/net}"/*; do
         [ -e "$path/device" ] || continue
         iface=${path##*/}
         printf '%s\n' "$iface"
     done
 }
 
-collect_machine_traffic() {
+# 输出“当前周期起点 下次重置日”；重置当天属于新周期，小月按月末。
+machine_period_dates() {
+    local day="$1" today="$2" year month candidate next from
+    validate_day_1_31 "$day" && is_valid_date "$today" || return 1
+    day=$((10#$day))
+    read -r year month _ <<< "$(date_parts "$today")"
+    candidate=$(format_date "$year" "$month" "$(clamp_day_to_month "$year" "$month" "$day")") || return 1
+    if date_lt "$today" "$candidate"; then
+        read -r year month <<< "$(normalize_year_month "$year" "$((month - 1))")"
+        candidate=$(format_date "$year" "$month" "$(clamp_day_to_month "$year" "$month" "$day")") || return 1
+    fi
+    from=$(add_days_to_date "$today" 1) || return 1
+    next=$(calculate_monthly_next_date "$day" "$from") || return 1
+    printf '%s %s\n' "$candidate" "$next"
+}
+
+machine_reset_day() {
+    local day
+    day=$(cfg '.global.machine_reset_day // 1' 2>/dev/null) || day=1
+    validate_day_1_31 "$day" || day=1
+    printf '%s\n' "$((10#$day))"
+}
+
+machine_keep_days() {
+    local days
+    days=$(stats_retention_days) || return 1
+    [ "$days" -ge 31 ] || days=31
+    printf '%s\n' "$days"
+}
+
+# 只读快照；旧 monthly 完全不参与计算，无文件时返回 null。
+machine_traffic_json() {
+    [ -f "$MACHINE_TRAFFIC_FILE" ] || { printf 'null\n'; return 0; }
+    local data today day keep start next
+    data=$(jq -ce 'select(type == "object" and (.daily == null or (.daily | type) == "object"))' "$MACHINE_TRAFFIC_FILE") || return 1
+    today=$(get_current_date) || return 1
+    day=$(machine_reset_day) || return 1
+    keep=$(machine_keep_days) || return 1
+    read -r start next <<< "$(machine_period_dates "$day" "$today")"
+    [ -n "$start" ] && [ -n "$next" ] || return 1
+    jq -cn --argjson data "$data" --arg start "$start" --arg next "$next" --argjson day "$day" --argjson keep "$keep" '
+        ($data.daily // {}) as $daily | ($daily | keys | min // null) as $earliest |
+        [$daily | to_entries[] | select(.key >= $start) | .value] as $values |
+        {period_start:$start, next_reset:$next, reset_day:$day, keep_days:$keep,
+         rx:($values | map(.rx) | add // 0), tx:($values | map(.tx) | add // 0),
+         complete:($earliest != null and $earliest <= $start), earliest:$earliest}'
+}
+
+# 子 shell 持有独立网卡锁，失败也会释放；成功写入才推进下一次采样基准。
+collect_machine_traffic() (
     local interfaces=()
     mapfile -t interfaces < <(list_machine_interfaces)
     [ "${#interfaces[@]}" -gt 0 ] || return 0
 
     mkdir -p "$CONFIG_DIR" 2>/dev/null || return 1
     exec 6>"$CONFIG_DIR/.machine_traffic.lock" 2>/dev/null || return 1
-    if ! flock -n 6 2>/dev/null; then
-        exec 6>&-
-        return 0
-    fi
+    flock -n 6 2>/dev/null || return 0
 
-    local current_boot_id
-    current_boot_id=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || echo "unknown")
-    local now
-    now=$(date +%s)
-
-    local data="{}"
-    local first_run=false
+    local current_boot_id now today cutoff keep data='{}' first_run=false
+    current_boot_id=$(cat "${PORT_TRAFFIC_DOG_MACHINE_BOOT_ID_FILE:-/proc/sys/kernel/random/boot_id}" 2>/dev/null || echo unknown)
+    now=$(date +%s) || return 1
+    today=$(get_current_date) || return 1
+    keep=$(machine_keep_days) || return 1
+    cutoff=$(add_days_to_date "$today" "-$keep") || return 1
     if [ -f "$MACHINE_TRAFFIC_FILE" ]; then
-        data=$(cat "$MACHINE_TRAFFIC_FILE" 2>/dev/null || echo "{}")
-    else
-        first_run=true
+        data=$(jq -ce 'select(type == "object")' "$MACHINE_TRAFFIC_FILE") || return 1
     fi
+    # 2.2 升级或首次安装：只刷新基准，不迁移 monthly，不计升级前的采样间隔。
+    # 已有 daily={} 仍按正常增量处理，不能再次丢掉这轮流量。
+    if jq -e '.daily == null' <<< "$data" >/dev/null; then first_run=true; fi
 
-    local last_boot_id
-    last_boot_id=$(printf '%s' "$data" | jq -r '.lifetime_raw.boot_id // ""' 2>/dev/null || echo "")
-    local new_data="$data"
+    local last_boot_id new_data="$data" samples=0
+    last_boot_id=$(jq -r '.lifetime_raw.boot_id // ""' <<< "$data") || return 1
     local iface line rx tx last_rx last_tx delta_rx delta_tx
-
     for iface in "${interfaces[@]}"; do
-        line=$(awk -v dev="${iface}:" '$1 == dev {print $2" "$10; exit}' /proc/net/dev 2>/dev/null)
+        line=$(awk -v dev="${iface}:" '$1 == dev {print $2" "$10; exit}' "${PORT_TRAFFIC_DOG_MACHINE_PROC_NET_DEV:-/proc/net/dev}" 2>/dev/null) || return 1
         [ -n "$line" ] || continue
-        rx=${line%% *}
-        tx=${line##* }
-        [[ "$rx" =~ ^[0-9]+$ ]] || continue
-        [[ "$tx" =~ ^[0-9]+$ ]] || continue
-
-        last_rx=$(printf '%s' "$new_data" | jq -r --arg i "$iface" '.lifetime_raw.ifaces[$i].rx_bytes // 0' 2>/dev/null || echo 0)
-        last_tx=$(printf '%s' "$new_data" | jq -r --arg i "$iface" '.lifetime_raw.ifaces[$i].tx_bytes // 0' 2>/dev/null || echo 0)
+        rx=${line%% *}; tx=${line##* }
+        [[ "$rx" =~ ^[0-9]+$ ]] && [[ "$tx" =~ ^[0-9]+$ ]] || continue
+        last_rx=$(jq -r --arg i "$iface" '.lifetime_raw.ifaces[$i].rx_bytes // 0' <<< "$new_data") || return 1
+        last_tx=$(jq -r --arg i "$iface" '.lifetime_raw.ifaces[$i].tx_bytes // 0' <<< "$new_data") || return 1
         [[ "$last_rx" =~ ^[0-9]+$ ]] || last_rx=0
         [[ "$last_tx" =~ ^[0-9]+$ ]] || last_tx=0
-
-        if [ "$first_run" = "true" ]; then
-            # 首次采集只记基准：安装之前的历史流量不计入
-            delta_rx=0
-            delta_tx=0
+        if [ "$first_run" = true ]; then
+            delta_rx=0; delta_tx=0
         elif [ -n "$last_boot_id" ] && [ "$last_boot_id" != "$current_boot_id" ]; then
-            # 宿主机重启：开机至今的计数全部计入累计
-            delta_rx=$rx
-            delta_tx=$tx
+            delta_rx=$rx; delta_tx=$tx
         elif [ "$rx" -lt "$last_rx" ] || [ "$tx" -lt "$last_tx" ]; then
-            # 未重启但计数回退（网卡重建等）：按当前值重新校准基准
-            delta_rx=$rx
-            delta_tx=$tx
+            delta_rx=$rx; delta_tx=$tx
         else
-            delta_rx=$((rx - last_rx))
-            delta_tx=$((tx - last_tx))
+            delta_rx=$((rx - last_rx)); delta_tx=$((tx - last_tx))
         fi
-
-        new_data=$(printf '%s' "$new_data" | jq -c --arg i "$iface" \
-            --argjson lrx "$rx" --argjson ltx "$tx" \
+        new_data=$(jq -c --arg i "$iface" --arg today "$today" --argjson lrx "$rx" --argjson ltx "$tx" \
             --argjson drx "$delta_rx" --argjson dtx "$delta_tx" '
-            .lifetime_raw.ifaces[$i] = {"rx_bytes": $lrx, "tx_bytes": $ltx} |
-            .monthly.ifaces[$i] = ((.monthly.ifaces[$i] // {"rx_bytes": 0, "tx_bytes": 0}) |
-                .rx_bytes += $drx | .tx_bytes += $dtx)' 2>/dev/null) || new_data="$data"
+            .lifetime_raw.ifaces[$i] = {rx_bytes:$lrx, tx_bytes:$ltx} |
+            .daily[$today].rx = ((.daily[$today].rx // 0) + $drx) |
+            .daily[$today].tx = ((.daily[$today].tx // 0) + $dtx)' <<< "$new_data") || return 1
+        samples=$((samples + 1))
     done
-
-    new_data=$(printf '%s' "$new_data" | jq -c --arg boot "$current_boot_id" --argjson now "$now" '
-        .lifetime_raw.boot_id = $boot |
-        .lifetime_raw.updated_at = $now |
-        .monthly.reset_at = (.monthly.reset_at // $now)' 2>/dev/null) || new_data=""
-
-    if [ -n "$new_data" ]; then
-        local tmp_file="${MACHINE_TRAFFIC_FILE}.tmp.$$"
-        if printf '%s\n' "$new_data" > "$tmp_file" 2>/dev/null; then
-            chmod 600 "$tmp_file" 2>/dev/null || true
-            mv -f "$tmp_file" "$MACHINE_TRAFFIC_FILE" 2>/dev/null || rm -f "$tmp_file"
-        else
-            rm -f "$tmp_file"
-        fi
-    fi
-
-    flock -u 6 2>/dev/null || true
-    exec 6>&-
-    return 0
-}
+    [ "$samples" -gt 0 ] || return 0
+    new_data=$(jq -c --arg boot "$current_boot_id" --argjson now "$now" --arg cutoff "$cutoff" '
+        .lifetime_raw.boot_id = $boot | .lifetime_raw.updated_at = $now |
+        .daily |= with_entries(select(.key >= $cutoff))' <<< "$new_data") || return 1
+    printf '%s\n' "$new_data" | atomic_write "$MACHINE_TRAFFIC_FILE" 600
+)
 
 machine_traffic_summary() {
-    [ -f "$MACHINE_TRAFFIC_FILE" ] || return 0
-    local rx tx
-    rx=$(jq -r '[.monthly.ifaces[]?.rx_bytes] | add // 0' "$MACHINE_TRAFFIC_FILE" 2>/dev/null || echo 0)
-    tx=$(jq -r '[.monthly.ifaces[]?.tx_bytes] | add // 0' "$MACHINE_TRAFFIC_FILE" 2>/dev/null || echo 0)
-    [[ "$rx" =~ ^[0-9]+$ ]] || rx=0
-    [[ "$tx" =~ ^[0-9]+$ ]] || tx=0
+    local data rx tx
+    data=$(machine_traffic_json) || return 1
+    [ "$data" != null ] || return 0
+    read -r rx tx <<< "$(jq -r '[.rx,.tx] | map(tostring) | join(" ")' <<< "$data")"
     printf '入 %s / 出 %s' "$(format_bytes "$rx")" "$(format_bytes "$tx")"
 }
