@@ -3,7 +3,7 @@
 # shellcheck disable=SC1090
 set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-CASES=(period-dates daily-accumulate period-rollover reset-day-recompute incomplete-records retention-floor retention-config first-sample empty-daily boot-and-rollback legacy-upgrade null-daily physical-only write-failure corrupt-recover corrupt-read new-interface corrupt-daily-entry corrupt-raw-state empty-daily-no-baseline reset-day-default config-validation cli-config cli-invalid cli-json cli-unavailable cli-empty-daily cli-defaults cli-text cli-hint cli-write-failure cli-first-save dashboard-unavailable corrupt-daily-key-read corrupt-daily-key retention-ceiling-read retention-ceiling-collect)
+CASES=(period-dates daily-accumulate period-rollover reset-day-recompute incomplete-records retention-floor retention-config first-sample empty-daily boot-and-rollback legacy-upgrade null-daily physical-only write-failure corrupt-recover corrupt-read new-interface corrupt-daily-entry corrupt-raw-state empty-daily-no-baseline reset-day-default config-validation cli-config cli-invalid cli-json cli-unavailable cli-empty-daily cli-defaults cli-text cli-hint cli-write-failure cli-first-save dashboard-unavailable corrupt-daily-key-read corrupt-daily-key retention-ceiling-read retention-ceiling-collect menu-select-machine menu-machine-config menu-machine-preserve menu-machine-invalid menu-machine-hint machine-layout machine-layout-unavailable)
 if [ "${1:-}" != --case ]; then
     failures=0
     for name in "${CASES[@]}"; do
@@ -514,6 +514,98 @@ EOF
             grep -F 'machine_traffic.json 无法解析' "$NOTIFY_LOG_FILE" >/dev/null
             netdev 1110 2130 120 230; collect_machine_traffic
             jq -e '.daily["2026-12-02"]=={rx:70,tx:80}' "$MACHINE_TRAFFIC_FILE" >/dev/null
+        done ;;
+    menu-select-machine)
+        for answer in n N; do
+            select_monitor '测试' true <<< "$answer" >"$T/id" 2>"$T/menu"
+            [ "$(cat "$T/id")" = n ]
+        done
+        rc=0; select_monitor '测试' <<< n >"$T/id" 2>"$T/menu" || rc=$?
+        [ "$rc" -eq 1 ]
+        [ ! -s "$T/id" ]
+        jq '.monitors.m1={ports:["7031"],remark:"示例",billing_mode:"single",quota:{enabled:false,monthly_limit:"unlimited"},bandwidth_limit:{enabled:false,rate:"unlimited"},reset_policy:{type:"none"},expiry_date:"",created_at:"2026-12-01T00:00:00Z",notify:true}' "$CONFIG_FILE" > "$T/new"; mv "$T/new" "$CONFIG_FILE"
+        validate_config_file "$CONFIG_FILE"
+        allow_status_reads
+        for answer in 1 m1 7031; do
+            select_monitor '测试' true <<< "$answer" >"$T/id" 2>"$T/menu"
+            [ "$(cat "$T/id")" = m1 ]
+        done
+        rc=0; select_monitor '测试' <<< n >"$T/id" 2>"$T/menu" || rc=$?
+        [ "$rc" -eq 1 ]
+        [ ! -s "$T/id" ] ;;
+    menu-machine-config)
+        seed
+        jq '.daily={"2026-11-15":{rx:100,tx:200},"2026-12-01":{rx:7,tx:9},"2026-12-02":{rx:3,tx:4}}' "$MACHINE_TRAFFIC_FILE" > "$T/new"; mv "$T/new" "$MACHINE_TRAFFIC_FILE"
+        before=$(sha256sum "$MACHINE_TRAFFIC_FILE")
+        menu_quota_reset < <(printf 'n\n15\n500\n') >"$T/menu" 2>"$T/err"
+        jq -e '.global.machine_reset_day==15 and .global.data_retention_days==500' "$CONFIG_FILE" >/dev/null
+        summary | jq -e '.period_start=="2026-11-15" and .next_reset=="2026-12-15" and .rx==110 and .tx==213' >/dev/null
+        grep -F '11-15' "$T/menu" >/dev/null
+        grep -F '监控项日统计' "$T/menu" >/dev/null
+        [ "$(sha256sum "$MACHINE_TRAFFIC_FILE")" = "$before" ] ;;
+    menu-machine-preserve)
+        seed
+        jq 'del(.global.machine_reset_day) | .global.data_retention_days=2' "$CONFIG_FILE" > "$T/new"; mv "$T/new" "$CONFIG_FILE"
+        flock() { printf 'unexpected flock\n' >> "$T/unexpected"; return 99; }
+        before=$(config_snapshot)
+        menu_quota_reset < <(printf 'N\n\n\n') >"$T/menu" 2>"$T/err"
+        [ "$(config_snapshot)" = "$before" ]
+        jq -e '.global.data_retention_days==2 and (.global|has("machine_reset_day")|not)' "$CONFIG_FILE" >/dev/null
+        grep -F '保留 31 天' "$T/menu" >/dev/null ;;
+    menu-machine-invalid)
+        seed;before=$(config_snapshot)
+        for input in $'n\n15\n30\n' $'n\n0\n500\n'; do
+            menu_quota_reset <<< "$input" >"$T/menu" 2>"$T/err"
+            [ "$(config_snapshot)" = "$before" ]
+            grep -F '未保存' "$T/menu" >/dev/null
+            [ -s "$T/err" ]
+        done
+        menu_quota_reset < <(printf 'n\n15\n') >"$T/menu" 2>"$T/err"
+        [ "$(config_snapshot)" = "$before" ] ;;
+    menu-machine-hint)
+        seed
+        for day in 1 28 29 30 31; do
+            menu_quota_reset < <(printf 'n\n%s\n\n' "$day") >"$T/menu" 2>"$T/err"
+            jq -e --argjson day "$day" '.global.machine_reset_day==$day' "$CONFIG_FILE" >/dev/null
+            count=$(grep -c '小月没有这一天，会在当月最后一天结算' "$T/err" || true)
+            if [ "$day" -ge 29 ]; then [ "$count" -eq 1 ]; else [ "$count" -eq 0 ]; fi
+        done ;;
+    machine-layout)
+        jq '.global.machine_reset_day=15' "$CONFIG_FILE" > "$T/new"; mv "$T/new" "$CONFIG_FILE"
+        for completeness in normal incomplete; do
+            if [ "$completeness" = normal ]; then earliest=2026-11-15; else earliest=2026-12-01; fi
+            for amount in 1048576 12345678901; do
+                seed
+                jq --arg date "$earliest" --argjson amount "$amount" '.daily={($date):{rx:$amount,tx:$amount}}' "$MACHINE_TRAFFIC_FILE" > "$T/new"; mv "$T/new" "$MACHINE_TRAFFIC_FILE"
+                for COLUMNS in 80 60 40; do
+                    before=$(config_snapshot)
+                    show_dashboard >"$T/layout" 2>"$T/err"
+                    [ ! -s "$T/err" ]
+                    python3 - "$T/layout" "$COLUMNS" "$completeness" <<'PYTEST'
+import pathlib,sys,unicodedata
+text=pathlib.Path(sys.argv[1]).read_text(); columns=int(sys.argv[2])
+assert '\x1b[' not in text,text
+assert '本机网卡 11-15 起' in text and '每月 15 日重置' in text,text
+assert '本机网卡本月' not in text,text
+assert ('自 12-01 起有记录' in text)==(sys.argv[3]=='incomplete'),text
+for line in text.splitlines():
+    width=sum(0 if unicodedata.combining(ch) else 2 if unicodedata.east_asian_width(ch) in ('W','F') else 1 for ch in line)
+    assert width<=columns,(columns,width,line,text)
+PYTEST
+                    [ "$(config_snapshot)" = "$before" ]
+                done
+            done
+        done ;;
+    machine-layout-unavailable)
+        for broken in __missing__ '{'; do
+            [ "$broken" = __missing__ ] || printf '%s\n' "$broken" > "$MACHINE_TRAFFIC_FILE"
+            before=$(config_snapshot)
+            COLUMNS=40 show_dashboard >"$T/layout" 2>"$T/err"
+            grep -F '本机网卡 12-01 起' "$T/layout" >/dev/null
+            grep -F '每月 1 日重置' "$T/layout" >/dev/null
+            grep -F '暂无数据' "$T/layout" >/dev/null
+            [ ! -s "$T/err" ]
+            [ "$(config_snapshot)" = "$before" ]
         done ;;
     corrupt-raw-state)
         shopt -s nullglob

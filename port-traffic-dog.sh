@@ -6234,14 +6234,51 @@ show_monitor_table() {
     done
 }
 
+# 网卡周期说明按显示列宽换行；不截掉不完整记录提示，也不把未知字节显示成零。
+ui_machine_traffic() {
+    local data="${1:-}" start day complete earliest available rx tx label annotation traffic width columns
+    if [ -z "$data" ]; then data=$(machine_traffic_json) || return 0; fi
+    read -r start day complete earliest available <<< "$(jq -r '[.period_start,.reset_day,.complete,(.earliest // "-"),.available] | map(tostring) | join(" ")' <<< "$data")"
+    label="本机网卡 ${start:5} 起"
+    annotation="每月 $day 日重置"
+    if [ "$complete" != true ] && [ "$earliest" != - ] && [[ "$earliest" > "$start" ]]; then
+        annotation+="，自 ${earliest:5} 起有记录"
+    fi
+    annotation="（${annotation}）"
+    traffic='暂无数据'
+    if [ "$available" = true ]; then
+        read -r rx tx <<< "$(jq -r '[.rx,.tx] | map(tostring) | join(" ")' <<< "$data")"
+        traffic="入 $(format_bytes "$rx") / 出 $(format_bytes "$tx")"
+    fi
+    columns=$(ui_columns)
+    ui_measure width "  ${label}${annotation}  $traffic"
+    if [ "$width" -le "$columns" ]; then
+        ui_kv "${label}${annotation}" "$traffic"
+    else
+        ui_measure width "  $label  $traffic"
+        if [ "$width" -le "$columns" ]; then
+            ui_kv "$label" "$traffic"
+            ui_note "$annotation"
+        else
+            ui_note "$label"
+            ui_note "$annotation"
+            printf '  %s\n' "$traffic"
+        fi
+    fi
+}
+
 # 交互选择监控项：接受序号、ID（m3）或成员端口（7031）。输出 ID；表格与提示写到 stderr。
 select_monitor() {
-    local prompt="${1:-请选择监控项}" input ids id
+    local prompt="${1:-请选择监控项}" allow_machine="${2:-false}" input ids id choices='序号 / ID / 端口'
     mapfile -t ids < <(monitor_ids)
-    [ "${#ids[@]}" -gt 0 ] || { echo -e "  ${YELLOW}暂无监控项，请先添加${NC}" >&2; return 1; }
-    show_monitor_table >&2 || true
-    read -r -p " $prompt（序号 / ID / 端口，回车取消）: " input || return 1
+    if [ "${#ids[@]}" -eq 0 ] && [ "$allow_machine" != true ]; then
+        echo -e "  ${YELLOW}暂无监控项，请先添加${NC}" >&2; return 1
+    fi
+    if [ "${#ids[@]}" -gt 0 ]; then show_monitor_table >&2 || true; fi
+    if [ "$allow_machine" = true ]; then choices+=' / n 网卡'; fi
+    read -r -p " $prompt（$choices，回车取消）: " input || return 1
     [ -n "$input" ] || return 1
+    if [ "$allow_machine" = true ] && [[ "$input" = [nN] ]]; then printf 'n\n'; return 0; fi
     if [[ "$input" =~ ^[0-9]+$ ]] && [ "$input" -ge 1 ] && [ "$input" -le "${#ids[@]}" ] && [ "$input" -le 999 ]; then
         echo "${ids[$((10#$input - 1))]}"   # 10#：08、010 按十进制解析，不当八进制
         return 0
@@ -6358,11 +6395,36 @@ menu_quota_for() {
     fi
 }
 
+menu_machine_config() {
+    local day='' keep='' data
+    ui_title "本机网卡账单周期"
+    ui_kv "重置日" "每月 $(machine_reset_day) 日"
+    ui_kv "保存天数" "$(machine_keep_days) 天"
+    ui_note "新保存天数也用于监控项日统计"
+    read -r -p " 重置日（1-31，回车不变）: " day || return 0
+    read -r -p " 保存天数（31-3650，回车不变）: " keep || return 0
+    if [ -n "$day$keep" ]; then
+        if ! machine_set_config "$day" "$keep"; then ui_note "未保存网卡设置"; return 0; fi
+        printf '  网卡设置已保存\n'
+    fi
+    data=$(machine_traffic_json) || return 0
+    ui_machine_traffic "$data"
+    ui_kv "下次重置" "$(jq -r '.next_reset' <<< "$data")"
+}
+
 menu_quota_reset() {
-    local id
+    local id day keep line width
     ui_title "配额与自动重置"
-    id=$(select_monitor "要设置的监控项") || return 0
-    menu_quota_for "$id"
+    day=$(machine_reset_day); keep=$(machine_keep_days)
+    line="本机网卡：每月 $day 日重置，保留 $keep 天日记录（输入 n 修改）"
+    ui_measure width "  $line"
+    if [ "$width" -le "$(ui_columns)" ]; then ui_note "$line"
+    else
+        ui_note "本机网卡：每月 $day 日重置"
+        ui_note "保留 $keep 天日记录（输入 n 修改）"
+    fi
+    id=$(select_monitor "要设置的监控项" true) || return 0
+    if [ "$id" = n ]; then menu_machine_config; else menu_quota_for "$id"; fi
 }
 
 menu_bandwidth() {
@@ -6442,7 +6504,7 @@ menu_config_io() {
 }
 
 show_dashboard() {
-    local values='{}' total=0 count=0 machine state state_label w nft_ok=true cron_ok=true table_ok=true
+    local values='{}' total=0 count=0 state state_label w nft_ok=true cron_ok=true table_ok=true
     ui_title "$SCRIPT_NAME v$SCRIPT_VERSION" "$(ui_hostname)"
     if has_monitors; then
         nft_table_exists || table_ok=false
@@ -6478,8 +6540,7 @@ show_dashboard() {
     if [ "$cron_ok" = false ]; then
         echo -e "  ${YELLOW}▲ 定时任务与配置不一致，建议执行 10. 系统自检/修复${NC}"
     fi
-    machine=$(machine_traffic_summary 2>/dev/null || true)
-    [ -z "$machine" ] || printf '  %b本机网卡本月%b  %s\n' "$DIM" "$NC" "$machine"
+    ui_machine_traffic
     has_monitors || return 0
     echo
     show_monitor_table "$values" || true
