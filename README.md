@@ -76,6 +76,7 @@ dog status                            打印状态报告（与推送内容相同
 dog status --json                     只读监控项、规则健康和本机网卡 JSON
 dog machine [--json]                  当前网卡账单周期、用量、记录起点
 dog machine --reset-day 15 --keep-days 400 [--yes]  设置网卡重置日和共享保存天数
+dog telegram --chat-ids '123456,-100123456,@example_channel'  设置 Telegram 接收者
 dog add 8080                          一个端口
 dog add 80,443 --remark web           一个监控项包含多个端口
 dog add "80;443"                      两个监控项
@@ -101,6 +102,14 @@ dog edit m1 --notify off              不出现在状态推送中（默认 on；
 每项包含 `id`、`ports`、`remark`、`billing_mode`、`in_bytes`、`out_bytes`、`used_bytes`、`quota_bytes`、`used_percent`、`period_start`、`period_end`、`expiry_date`、`bandwidth_limit`、`notify`、`state`。入站/出站是原始整数计数，`used_bytes` 是按计费倍率计算的合计；无配额时阈值和百分比为 `null`，无自动重置时 `period_end` 为 `null`。`state` 只看配额与到期，优先为到期 `expired`、达到配额 `over`、用量达到80%的 `warn`，其余为 `ok`，不受规则或 cron 漂移影响。nft 不可读时仍输出对象：`nft_table=false`、`nft_drift=null`，未知的计数、用量与百分比均为 `null`，`state=unknown`（已到期仍为 `expired`）；单项计数器缺失时，同样保留未知值，避免误报零用量。表可读时 `nft_drift` 为是否存在规则漂移的布尔值；crontab 读不到时 `cron_in_sync=null`，可读时为是否一致的布尔值。普通 `dog status` 和 `dog list --json` 保持原格式。字节数为 JSON 整数，超过 `2^53` 时精度无法保证。
 
 菜单分两组，编号竖排：左列“监控项”——1 添加、2 改端口、3 删除、4 配额与重置、5 带宽限制、6 到期日、7 计费与备注、8 立即重置、9 通知；右列“系统维护”——10 自检/修复、11 TC 冲突处理、12 IP Guard、13 依赖管理、14 导入导出、15 操作日志、16 更新、17 卸载（编号与 2.0 相同）。终端宽度不够两列时自动改为单列；监控项表格宽屏显示用量条，较窄时只显示百分比，再窄时每项占两行。
+
+### Telegram 多接收者
+
+在通知菜单一次输入以逗号或空格分隔的 Chat ID，或运行 `dog telegram --chat-ids '123456,-100123456,@example_channel'`。最多保存 10 个接收者，支持数字（包括负数群 ID）和 `@频道名`，重复项保留第一次出现的位置；菜单回车保持原列表，展示时逐项打码。Bot Token 仍在菜单配置，不作为 CLI 参数。
+
+配置新增 `notifications.telegram.chat_ids` 数组，同时保持 `chat_id` 等于首项。旧配置没有数组时继续使用原 `chat_id`，降级到 2.3 或更早版本只发第一人。列表随配置导出、导入、更新备份与回滚保存。
+
+状态正文不变，依次发送给每个接收者并逐人记录结果。配额提前告警按“监控项、周期、档位、接收者”认领；某人失败时下次只补失败者。升级时把旧渠道级认领展开到当时的接收者，新接收者会登记当前周期已越过的档位，不补发历史；删除接收者会清除各监控项的相应槽位。群升级只替换对应项并迁移认领状态。新增接收者时如无法读取当前配额，整次修改不保存。
 
 ### 本机网卡账单周期
 

@@ -100,6 +100,118 @@ truncate_lines_bytes() {
 
 # ── Telegram ──
 
+readonly TELEGRAM_IDS_JQ='
+    def telegram_ids:
+        (.notifications.telegram.chat_ids // []) as $ids |
+        if ($ids | type) == "array" and ($ids | length) > 0 then $ids
+        else [(.notifications.telegram.chat_id // "") | select(length > 0)] end;'
+
+telegram_chat_ids_json() {
+    jq -c "$TELEGRAM_IDS_JQ telegram_ids" "$CONFIG_FILE"
+}
+
+telegram_chat_ids() {
+    telegram_chat_ids_json | jq -r '.[]'
+}
+
+# 先验证整个输入，再输出 JSON；失败时不会留下可被调用方误用的前缀。
+telegram_parse_chat_ids() {
+    local raw="$1"
+    [[ "$raw" != *$'\n'* && "$raw" != *$'\r'* ]] || return 2
+    jq -cn --arg raw "$raw" '
+        $raw | gsub("[,，]"; " ") | [splits("[[:space:]]+") | select(length > 0)] as $ids |
+        if ($ids | length) > 0 and all($ids[]; test("^(-?[0-9]+|@[A-Za-z0-9_]+)$")) then
+            reduce $ids[] as $id ([]; if index($id) == null then . + [$id] else . end) |
+            if length <= 10 then . else error("too many recipients") end
+        else error("invalid recipients") end' 2>/dev/null || return 2
+}
+
+telegram_mask_chat_id() {
+    local value="$1"
+    if [ "${#value}" -le 4 ]; then printf '%s' '****'; else printf '%s***%s' "${value:0:2}" "${value: -2}"; fi
+}
+
+telegram_show_recipients() {
+    local ids id
+    ids=$(telegram_chat_ids_json) || return 1
+    printf 'Telegram 接收者：%s 个\n' "$(jq 'length' <<< "$ids")"
+    while IFS= read -r id; do printf '  %s\n' "$(telegram_mask_chat_id "$id")"; done < <(jq -r '.[]' <<< "$ids")
+}
+
+# 列表、旧档位展开、增删槽位及可选 token 必须在同一个事务中保存。
+telegram_save_configuration_locked() {
+    local ids="$1" token="${2:-}" enable="${3:-false}" old added initial='[]' reached='[]' materialize=true
+    old=$(telegram_chat_ids_json) || return 1
+    if [ "$ids" = null ]; then ids=$old; materialize=false; fi
+    jq -e 'length > 0 and length <= 10' <<< "$ids" >/dev/null || return 2
+    added=$(jq -cn --argjson ids "$ids" --argjson old "$old" '$ids - $old') || return 1
+    if ! quota_alert_has_state; then initial=$(quota_alert_events) || return 1; fi
+    if [ "$(jq 'length' <<< "$added")" -gt 0 ]; then
+        reached=$(quota_alert_events '' telegram '' '' true "$added") || {
+            dog_error '无法读取当前配额，Telegram 接收者未保存'; return 1;
+        }
+    fi
+    config_update "$TELEGRAM_ALERT_MIGRATION_JQ$QUOTA_ALERT_RECORD_JQ"'
+        if (.notifications.quota_alerts.state | type) != "object" then
+            .notifications.quota_alerts.state = (reduce $initial[] as $e ({}; record($e; true)))
+        else . end |
+        expand_telegram($old) |
+        .notifications.quota_alerts.state |= with_entries(
+            if ((try .value.sent.telegram catch null) | type) == "object" then
+                .value.sent.telegram |= with_entries(
+                    .value |= with_entries(select(.key as $c | ($ids | index($c)) != null)) |
+                    select(.value | length > 0))
+            else . end) |
+        reduce $reached[] as $e (.; .notifications.quota_alerts.state |= record($e; true)) |
+        if $materialize then .notifications.telegram.chat_ids=$ids | .notifications.telegram.chat_id=$ids[0] else . end |
+        if $token != "" then .notifications.telegram.bot_token=$token else . end |
+        if $enable then .notifications.telegram.enabled=true else . end' \
+        --argjson old "$old" --argjson ids "$ids" --argjson initial "${initial:-[]}" --argjson reached "${reached:-[]}" \
+        --argjson materialize "$materialize" --arg token "$token" --argjson enable "$enable"
+}
+
+telegram_set_chat_ids() {
+    local ids
+    ids=$(telegram_parse_chat_ids "$1") || { dog_error 'Telegram 接收者无效（1-10 个数字或 @频道名）'; return 2; }
+    with_dog_lock telegram_save_configuration_locked "$ids" || return "$?"
+    telegram_show_recipients
+}
+
+telegram_migrate_chat_id_locked() {
+    local old="$1" new="$2" ids updated
+    ids=$(telegram_chat_ids_json) || return 1
+    updated=$(jq -c --arg old "$old" --arg new "$new" '
+        map(if . == $old then $new else . end) |
+        reduce .[] as $id ([]; if index($id) == null then . + [$id] else . end)' <<< "$ids") || return 1
+    config_update "$TELEGRAM_ALERT_MIGRATION_JQ"'
+        expand_telegram($ids) |
+        .notifications.telegram.chat_ids=$updated | .notifications.telegram.chat_id=$updated[0] |
+        .notifications.quota_alerts.state |= (if type == "object" then with_entries(
+            if ((try .value.sent.telegram catch null) | type) == "object" then
+                .value.sent.telegram |= map_values(
+                    if type == "object" and has($old) then
+                        (if has($new) then . else .[$new]=.[$old] end) | del(.[$old])
+                    else . end)
+            else . end) else . end)' \
+        --argjson ids "$ids" --argjson updated "$updated" --arg old "$old" --arg new "$new"
+}
+
+# 无第二参数时发送全部接收者；配额路径显式传一个接收者，避免成功者被重复投递。
+telegram_send() {
+    local text="$1" ids chat rc=0
+    if [ "$#" -ge 2 ]; then telegram_send_to "$text" "$2"; return; fi
+    ids=$(telegram_chat_ids_json) || return 1
+    [ "$(jq 'length' <<< "$ids")" -gt 0 ] || { log_notification 'Telegram 配置不完整'; return 1; }
+    local -A sent_to=()
+    while IFS= read -r chat; do
+        [ -z "${sent_to[$chat]+x}" ] || continue
+        TELEGRAM_DELIVERY_CHAT=$chat
+        telegram_send_to "$text" "$chat" || rc=1
+        sent_to[$TELEGRAM_DELIVERY_CHAT]=1
+    done < <(jq -r '.[]' <<< "$ids")
+    return "$rc"
+}
+
 telegram_api_base() {
     local route base
     route=$(cfg '.notifications.telegram.api_route // "official"')
@@ -110,10 +222,10 @@ telegram_api_base() {
     echo "$base"
 }
 
-telegram_send() {
-    local text="$1" token chat base url resp rc attempt=0 masked
+telegram_send_to() {
+    local text="$1" chat="$2" token base url resp rc attempt=0 masked
+    TELEGRAM_DELIVERY_CHAT=$chat
     token=$(cfg '.notifications.telegram.bot_token // ""')
-    chat=$(cfg '.notifications.telegram.chat_id // ""')
     if [ -z "$token" ] || [ -z "$chat" ]; then log_notification "Telegram 配置不完整"; return 1; fi
     base=$(telegram_api_base) || { log_notification "Telegram 自定义线路无效（必须是 https://，http 仅限本机回环）"; return 1; }
     if [[ "$base" =~ /bot$ ]]; then url="${base}${token}/sendMessage"; else url="${base}/bot${token}/sendMessage"; fi
@@ -125,19 +237,20 @@ telegram_send() {
         resp=$(printf 'url = "%s"\n' "$url" | curl -sS -K - --connect-timeout "$NOTIFY_CONNECT_TIMEOUT" \
             --max-time "$NOTIFY_MAX_TIME" --data-urlencode "chat_id=${chat}" --data-urlencode "text=${text}" 2>&1) || rc=$?
         if [ "$rc" -eq 0 ] && jq -e '.ok == true' <<< "$resp" >/dev/null 2>&1; then
-            log_notification "Telegram 发送成功（$masked）"
+            log_notification "Telegram 发送成功（接收者 $(telegram_mask_chat_id "$chat")，$masked）"
             return 0
         fi
         local migrated
         migrated=$(jq -r '.parameters.migrate_to_chat_id // empty' <<< "$resp" 2>/dev/null || true)
-        if [ -n "$migrated" ] && [ "$migrated" != "$chat" ]; then
+        if [[ "$migrated" =~ ^-?[0-9]+$ ]] && [ "$migrated" != "$chat" ]; then
+            with_dog_lock telegram_migrate_chat_id_locked "$chat" "$migrated" || return 1
             chat="$migrated"
-            config_update '.notifications.telegram.chat_id = $c' --arg c "$migrated" || true
-            log_notification "Telegram 群已升级为超级群，chat_id 已更新为 $migrated"
+            TELEGRAM_DELIVERY_CHAT=$chat
+            log_notification "Telegram 群已升级为超级群，接收者已更新为 $(telegram_mask_chat_id "$chat")"
             attempt=$((attempt + 1))
             continue
         fi
-        log_notification "Telegram 发送失败（curl=$rc，$masked）：$(tr '\n' ' ' <<< "$resp" | cut -c1-200)"
+        log_notification "Telegram 发送失败（接收者 $(telegram_mask_chat_id "$chat")，curl=$rc，$masked）：$(tr '\n' ' ' <<< "$resp" | cut -c1-200)"
         attempt=$((attempt + 1))
         [ "$attempt" -le "$NOTIFY_RETRIES" ] && sleep 2
     done
@@ -336,16 +449,19 @@ menu_notify_monitors() {
 }
 
 manage_notification_channel() {
-    local c="$1" title choice v chat base interval rc
+    local c="$1" title choice v chat base interval rc ids
     [ "$c" = telegram ] && title="Telegram" || title="企业微信"
     while true; do
         ui_title "$title 通知"
         ui_kv "通道" "$(channel_enabled "$c" && echo 已开启 || echo 未开启)"
         ui_kv "定时报告" "$(channel_status_enabled "$c" && echo "每 $(notification_interval_label "$(cfg ".notifications.${c}.status_notifications.interval // \"1h\"")")" || echo 关闭)"
         ui_kv "服务器名" "$(channel_server_name "$c")"
-        [ "$c" != telegram ] || ui_kv "API 线路" "$(telegram_route_label)"
+        if [ "$c" = telegram ]; then
+            ui_kv "API 线路" "$(telegram_route_label)"
+            while IFS= read -r chat; do ui_kv "接收者" "$(telegram_mask_chat_id "$chat")"; done < <(telegram_chat_ids)
+        fi
         echo
-        if [ "$c" = telegram ]; then ui_option 1 "设置 Bot Token 与 Chat ID"; else ui_option 1 "设置 Webhook 地址"; fi
+        if [ "$c" = telegram ]; then ui_option 1 "设置 Bot Token 与接收者"; else ui_option 1 "设置 Webhook 地址"; fi
         ui_option 2 "设置服务器名称"
         ui_option 3 "开关定时报告并设置周期"
         ui_option 4 "立即发送一次测试报告"
@@ -357,11 +473,15 @@ manage_notification_channel() {
         case "$choice" in
             1)
                 if [ "$c" = telegram ]; then
-                    read -r -p " Bot Token（回车取消）: " v || continue
-                    [ -n "$v" ] || continue
-                    read -r -p " Chat ID: " chat || continue
-                    config_update '.notifications.telegram.bot_token = $t | .notifications.telegram.chat_id = $c | .notifications.telegram.enabled = true' \
-                        --arg t "$v" --arg c "$chat" && echo -e "${GREEN}已保存${NC}"
+                    read -r -p " Bot Token（回车不变）: " v || continue
+                    [ -n "$v" ] || v=$(cfg '.notifications.telegram.bot_token // ""')
+                    [ -n "$v" ] || { dog_error '请先设置 Bot Token'; continue; }
+                    read -r -p " 接收者（逗号或空格分隔，回车不变）: " chat || continue
+                    ids=null
+                    if [ -n "$chat" ]; then
+                        ids=$(telegram_parse_chat_ids "$chat") || { dog_error 'Telegram 接收者无效'; continue; }
+                    fi
+                    with_dog_lock telegram_save_configuration_locked "$ids" "$v" true && echo -e "${GREEN}已保存${NC}"
                 else
                     read -r -p " Webhook 地址（https://qyapi.weixin.qq.com/...，回车取消）: " v || continue
                     [ -n "$v" ] || continue

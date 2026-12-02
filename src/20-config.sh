@@ -10,7 +10,7 @@ default_config_json() {
         global: { billing_mode: "double", next_monitor_id: 1, data_retention_days: 400, machine_reset_day: 1 },
         monitors: {},
         notifications: {
-            telegram: { enabled: false, bot_token: "", chat_id: "", server_name: "",
+            telegram: { enabled: false, bot_token: "", chat_id: "", chat_ids: [], server_name: "",
                         api_route: "official", custom_api_base: "",
                         status_notifications: { enabled: false, interval: "1h" } },
             wecom: { enabled: false, webhook_url: "", server_name: "",
@@ -29,6 +29,14 @@ def valid_date: type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$") and
     ((.[0:4] | tonumber) as $y | (.[5:7] | tonumber) as $m | (.[8:10] | tonumber) as $d |
      $m >= 1 and $m <= 12 and $d >= 1 and $d <= mdays($y; $m));
 def day_ok: type == "number" and . >= 1 and . <= 31 and floor == .;
+def chat_id_ok: type == "string" and (test("[[:space:]]") | not) and test("^(-?[0-9]+|@[A-Za-z0-9_]+)$");
+def telegram_errors:
+    if .chat_ids == null then empty
+    elif (.chat_ids | type) != "array" then "Telegram chat_ids 必须是数组"
+    elif (.chat_ids | length) > 10 or any(.chat_ids[]; (chat_id_ok | not)) or
+         ((.chat_ids | length) != (.chat_ids | unique | length)) then "Telegram 接收者必须是最多 10 个互不重复的数字或 @频道名"
+    elif (.chat_ids | length) > 0 and .chat_id != .chat_ids[0] then "Telegram chat_id 必须等于首个接收者"
+    else empty end;
 def size_ok: type == "string" and (. == "unlimited" or test("^[0-9]+(\\.[0-9]+)?(K|KB|M|MB|G|GB|T|TB)$"; "i"));
 def rate_ok: type == "string" and (. == "unlimited" or test("^[1-9][0-9]*(kbit|mbit|gbit)$"));
 def interval_ok: type == "string" and IN("1m","15m","30m","1h","2h","6h","12h","24h");
@@ -96,7 +104,8 @@ else
       .key as $c | .value |
       (if ((.enabled // false) | type) != "boolean" then "\($c) 开关无效" else empty end),
       (if ((.status_notifications.interval // "1h") | interval_ok) | not then "\($c) 推送周期无效" else empty end)),
-    (.notifications.quota_alerts | quota_alert_errors)
+    (.notifications.telegram // {} | telegram_errors),
+     (.notifications.quota_alerts | quota_alert_errors)
   ]
 end
 '

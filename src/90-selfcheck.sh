@@ -14,7 +14,7 @@ nft_version_ok() {
 
 # 只读自检；有错误返回 1。
 self_check() {
-    local exe cmd rt drift id age saved c
+    local exe cmd rt drift id age saved c tg_ids tg_count
     SC_ERRORS=0; SC_WARNINGS=0
     ui_title "Dog 自检" "v${SCRIPT_VERSION}"
 
@@ -99,9 +99,16 @@ self_check() {
     for c in telegram wecom; do
         channel_enabled "$c" || continue
         if [ "$c" = telegram ]; then
-            [ -n "$(cfg '.notifications.telegram.bot_token // ""')" ] && [ -n "$(cfg '.notifications.telegram.chat_id // ""')" ] &&
-                sc_ok "Telegram 已配置（推送 $(channel_status_enabled telegram && cfg '.notifications.telegram.status_notifications.interval' || echo 关闭)）" ||
-                sc_err "Telegram 已开启但 Token/Chat ID 不完整"
+            tg_ids=$(telegram_chat_ids_json) || tg_ids='[]'
+            tg_count=$(jq 'length' <<< "$tg_ids")
+            if [ -n "$(cfg '.notifications.telegram.bot_token // ""')" ] && [ "$tg_count" -gt 0 ]; then
+                sc_ok "Telegram 已配置（接收者 $tg_count 个，推送 $(channel_status_enabled telegram && cfg '.notifications.telegram.status_notifications.interval' || echo 关闭)）"
+            else
+                sc_err "Telegram 已开启但 Token/接收者不完整"
+            fi
+            if [ "$tg_count" -gt 0 ] && ! telegram_parse_chat_ids "$(jq -r 'join(",")' <<< "$tg_ids")" >/dev/null; then
+                sc_err 'Telegram 接收者格式无效（需数字或 @频道名）'
+            fi
             telegram_api_base >/dev/null || sc_err "Telegram 自定义线路无效"
         else
             [ -n "$(cfg '.notifications.wecom.webhook_url // ""')" ] && sc_ok "企业微信已配置" || sc_err "企业微信已开启但未设置 Webhook"

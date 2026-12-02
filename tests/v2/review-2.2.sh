@@ -20,7 +20,7 @@ export TRAFFIC_TOOLS_TC_RECOVERY_RUNNER="$T/runner" TRAFFIC_TOOLS_TC_RECOVERY_UN
 export TRAFFIC_TOOLS_CRONTAB_LOCK_FILE="$T/shared-crontab.lock"
 source <(sed '$d' "$ROOT/port-traffic-dog.sh")
 mkdir -p "$CONFIG_DIR/notifications" "$T/install" "$T/bin"
-printf '%s\n' '{"global":{},"ports":{"8443":{"billing_mode":"double","quota":{"enabled":false,"monthly_limit":"unlimited"}}}}' > "$CONFIG_FILE"
+printf '%s\n' '{"global":{},"ports":{"8443":{"billing_mode":"double","quota":{"enabled":false,"monthly_limit":"unlimited"}}},"notifications":{"telegram":{"enabled":false,"bot_token":"","chat_id":"-100001","chat_ids":["-100001","-100002"]}}}' > "$CONFIG_FILE"
 printf '%s\n' '{"8443":{"input":246,"output":90}}' > "$TRAFFIC_DATA_FILE"
 printf '%s\n' '{}' > "$TRAFFIC_STATS_FILE"
 printf '%s\n' 'time|8443|unused|2099-01-01|unused' > "$CONFIG_DIR/reset_history.log"
@@ -89,6 +89,7 @@ case "$2" in
         fi
         if [ "$2" = update-legacy-rollback ] && [ ! -f "$T/post-succeeded" ]; then cat "$T/result" >&2; exit 1; fi
         [ "$(state_hash)" = "$before" ]
+        jq -e '.notifications.telegram.chat_ids==["-100001","-100002"] and .notifications.telegram.chat_id=="-100001"' "$CONFIG_FILE" >/dev/null
         [ ! -e "$RESET_HISTORY_FILE" ] ;;
     backup-quota-missing|stats-quota-missing|rebuild-quota-missing)
         default_config_json > "$CONFIG_FILE"

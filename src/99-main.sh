@@ -12,6 +12,7 @@ ${SCRIPT_NAME} v${SCRIPT_VERSION}
       dog machine --reset-day N [--keep-days D] [--json] [--yes]
                                   网卡每月重置日 1-31，日记录保存 31-3650 天
                                   保存天数同时用于监控项日统计
+      dog telegram --chat-ids 'ID1,ID2'   设置最多 10 个接收者（逗号或空格分隔）
       dog add <端口> [--remark R]  添加监控项；"80,443" 为一项，"80;443" 为两项，"8000-8010" 为端口段
       dog edit <ID|端口> [选项]    修改监控项：
           --add P,P   --del P,P   --set P,P        增加 / 删除 / 整组替换端口（流量连续）
@@ -52,6 +53,19 @@ cli_machine() {
     machine_set_config "$day" "$keep" || return "$?"
     data=$(machine_traffic_json) || return 1
     if [ "$as_json" = true ]; then printf '%s\n' "$data"; else machine_print_status "$data"; fi
+}
+
+cli_telegram() {
+    local ids
+    [ "$#" -eq 2 ] && [ "$1" = --chat-ids ] || { printf '用法：dog telegram --chat-ids "ID1,ID2"\n' >&2; return 2; }
+    ids=$(telegram_parse_chat_ids "$2") || { dog_error 'Telegram 接收者无效（1-10 个数字或 @频道名）'; return 2; }
+    [ -f "$CONFIG_FILE" ] || { dog_error '尚未初始化，请先运行 dog 完成安装或迁移'; return 1; }
+    jq -e --argjson schema "$CONFIG_SCHEMA" '.schema == $schema' "$CONFIG_FILE" >/dev/null 2>&1 || {
+        dog_error '请先运行 dog 完成配置升级'; return 1;
+    }
+    validate_config_file "$CONFIG_FILE" || return 1
+    with_dog_lock telegram_save_configuration_locked "$ids" || return "$?"
+    telegram_show_recipients
 }
 
 # "monthly:1" 等简写 → 重置策略 JSON
@@ -153,6 +167,7 @@ main() {
         --uninstall) uninstall_dog "${2:-}"; return ;;
         --logs) show_operation_logs; return ;;   # 只读，不创建配置目录
         machine) shift; cli_machine "$@"; return ;;
+        telegram) shift; cli_telegram "$@"; return ;;
         status)
             if [ "${2:-}" = --json ]; then
                 [ "$#" -eq 2 ] || { printf 'status --json 不接受其他参数\n' >&2; return 2; }
