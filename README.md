@@ -176,7 +176,13 @@ dog edit m1 --notify off              不出现在状态推送中（默认 on；
 ```bash
 sudo bash /etc/port-traffic-dog/port-ip-guard.sh --status
 sudo bash /etc/port-traffic-dog/port-ip-guard.sh --status --json
+sudo bash /etc/port-traffic-dog/port-ip-guard.sh --list
+sudo bash /etc/port-traffic-dog/port-ip-guard.sh --logs
 ```
+
+状态、列表、日志和只查看菜单不会创建配置或修改目录权限；尚未配置时显示“尚未设置任何限制”。日志中的损坏行会跳过，后续有效记录仍可查看。交互输入遇到 EOF 会取消当前操作并返回；限制当前 SSH 端口仍须完成两次确认。
+
+删除最后一条有效策略会停止并禁用服务、解除本组件规则，随后重新添加策略会恢复安装和自检。组件卸载会清除自己的配置、状态、运行锁、日志及其轮转、服务和安装脚本，保留 Dog 主配置及其他日志；菜单 12 可再次安装进入。服务未停止或运行锁仍被占用时拒绝删除。
 
 JSON 给出 `installed`、`service`（`active` / `inactive` / `absent` / `unknown`）、`engine_live`、`queue`、`started_at`、`rejected_total`、`last_reject` 及各端口上限、空闲保留秒数、在线 IP 数、连接数、空闲 IP 数和拒绝数。运行态必须通过原有 PID、队列、配置摘要及新鲜度核验；无法核验时运行数值为 `null`，仍保留可读的配置上限。旧运行态没有新增统计字段时对应值也为 `null`。参数错误返回 2，状态不可读仍返回对象并退出 0。
 

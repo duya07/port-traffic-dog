@@ -46,6 +46,8 @@ usage() {
   $0 --apply|--apply-if-configured [--confirm-restrict-ssh RESTRICT_SSH]
   $0 --self-check
   $0 --status [--json]
+  $0 --list
+  $0 --logs
   $0 --validate-config <配置文件>
   $0 --render-rules
   $0 --fail-open
@@ -477,9 +479,9 @@ interactive_confirm_current_ssh() {
     fi
 
     warn_current_ssh_restriction "$ssh_port"
-    read -r -p "仍要继续限制当前 SSH 端口? [y/N]: " first_confirm
+    read -r -p "仍要继续限制当前 SSH 端口? [y/N]: " first_confirm || return 1
     [[ "$first_confirm" =~ ^[Yy]$ ]] || return 1
-    read -r -p "二次确认，请完整输入 RESTRICT_SSH: " final_confirm
+    read -r -p "二次确认，请完整输入 RESTRICT_SSH: " final_confirm || return 1
     [ "$final_confirm" = "RESTRICT_SSH" ] || {
         echo "二次确认不匹配，已取消。" >&2
         return 1
@@ -496,8 +498,15 @@ guard_log_event() {
 
 show_guard_logs() {
     local path="$CONFIG_DIR/logs/ip-guard.log"
+    if [ ! -f "$CONFIG_FILE" ]; then
+        echo "尚未设置任何限制"
+        return 0
+    fi
     if [ -f "$path" ] && [ ! -L "$path" ]; then
-        tail -n 50 -- "$path" | jq -r '"\(.time) \(.message // .event)"'
+        tail -n 50 -- "$path" | jq -Rr '
+            fromjson? | select(type == "object") |
+            select((.time | type) == "string" and ((.message // .event) | type) == "string") |
+            "\(.time) \(.message // .event)"'
     else
         echo "暂无 IP Guard 日志"
     fi
@@ -1376,9 +1385,18 @@ guard_status_text() {
          end)' <<< "$data"
 }
 
-show_status() {
-    init_config
+read_configured_policies() {
+    POLICY_LIMIT=()
+    # Exposed to shell policy/configuration regression checks.
+    # shellcheck disable=SC2034
+    POLICY_IDLE=()
+    POLICY_CONNECTIONS=()
+    [ -f "$CONFIG_FILE" ] || return 0
     load_policies
+}
+
+show_status() {
+    read_configured_policies || return 1
     echo -e "${BLUE}=== 在线 IP / 并发连接限制（测试中） ===${NC}"
     echo "口径: 每个本机 TCP 服务端口，IPv4/IPv6 合计；每项 0 表示不限。"
     echo "仅保护本机 INPUT；首个 SYN 直接准入，已有活跃连接保留。"
@@ -1387,7 +1405,7 @@ show_status() {
     local live=false
     if runtime_state_valid; then live=true; fi
     if [ ${#POLICY_LIMIT[@]} -eq 0 ]; then
-        echo "当前没有生效的限制。"
+        echo "尚未设置任何限制"
     fi
     for port in $(printf '%s\n' "${!POLICY_LIMIT[@]}" | sort -n); do
         ips="未知"; connections="未知"
@@ -1469,11 +1487,11 @@ self_check() {
     echo "IP_GUARD_STATUS=OK PORTS=${#POLICY_LIMIT[@]}"
 }
 
-uninstall_feature() {
+uninstall_feature() (
     local assume_yes="${1:-false}"
     if [ "$assume_yes" != "true" ]; then
         local confirm
-        read -r -p "确认删除 IP 上限测试功能及其配置? [y/N]: " confirm
+        read -r -p "确认删除 IP 上限测试功能及其配置? [y/N]: " confirm || return 0
         [[ "$confirm" =~ ^[Yy]$ ]] || return 0
     fi
     if ! command_exists nft || ! command_exists jq; then
@@ -1483,13 +1501,23 @@ uninstall_feature() {
     inspect_table_state || return 1
     [ "$TABLE_STATE" != "foreign" ] || return 1
     stop_service_strict || return 1
+    [ ! -L "$LOCK_FILE" ] || return 1
+    if [ -e "$LOCK_FILE" ]; then
+        [ -f "$LOCK_FILE" ] || return 1
+        exec 9<"$LOCK_FILE" || return 1
+        flock -n 9 || {
+            echo "守护进程锁仍被占用，拒绝删除组件文件。" >&2
+            return 1
+        }
+    fi
     remove_owned_table || return 1
-    rm -f "$SERVICE_FILE" "$CONFIG_FILE"
+    rm -f -- "$SERVICE_FILE" "$CONFIG_FILE" "$DAEMON_STATE_FILE" "$LOCK_FILE" "$INSTALLED_SCRIPT" \
+        "$CONFIG_DIR/logs/ip-guard.log"{,.1,.2,.3,.lock} || return 1
     if systemd_runtime_available && ! "$SYSTEMCTL" daemon-reload >/dev/null 2>&1; then
         echo "警告：组件已停止、解封并删除，但 systemd daemon-reload 失败；请稍后手动执行 systemctl daemon-reload。" >&2
     fi
     echo "IP 上限测试功能已卸载。"
-}
+)
 
 interactive_menu() {
     while true; do
@@ -1510,12 +1538,15 @@ interactive_menu() {
                 read -r -p "单个 TCP 端口 [1-65535]: " port || return 0
                 read -r -p "最多同时在线 IP 数 [0-$MAX_LIMIT，0=不限]: " limit || return 0
                 read -r -p "最多并发 TCP 连接数 [0-$MAX_LIMIT，0=不限]: " connections || return 0
-                idle=$(jq -r --arg port "$port" --argjson idle "$DEFAULT_IDLE_TIMEOUT" '.ports[$port].idle_timeout // $idle' "$CONFIG_FILE")
+                idle="$DEFAULT_IDLE_TIMEOUT"
+                if [ -f "$CONFIG_FILE" ]; then
+                    idle=$(jq -r --arg port "$port" --argjson idle "$DEFAULT_IDLE_TIMEOUT" '.ports[$port].idle_timeout // $idle' "$CONFIG_FILE")
+                fi
                 if ! validate_port "$port" || ! validate_limit "$limit" || ! validate_limit "$connections"; then
                     echo -e "${RED}端口或上限无效。${NC}"
-                elif ! load_policies || ! interactive_confirm_current_ssh "$port" ""; then
+                elif ! read_configured_policies || ! interactive_confirm_current_ssh "$port" ""; then
                     echo -e "${YELLOW}操作已取消。${NC}"
-                elif update_config_and_apply ".ports[\$port] = {max_ips: \$limit, max_connections: \$connections, idle_timeout: \$idle}" \
+                elif init_config && update_config_and_apply ".ports[\$port] = {max_ips: \$limit, max_connections: \$connections, idle_timeout: \$idle}" \
                     "$SSH_CONFIRMATION_TOKEN" --arg port "$port" --argjson limit "$limit" \
                     --argjson connections "$connections" --argjson idle "$idle"; then
                     echo -e "${GREEN}端口 $port：在线 IP 上限 $limit，连接上限 $connections（0=不限）。${NC}"
@@ -1524,9 +1555,11 @@ interactive_menu() {
                 fi
                 ;;
             2)
-                read -r -p "要删除限制的 TCP 端口: " port
+                read -r -p "要删除限制的 TCP 端口: " port || return 0
                 if ! validate_port "$port"; then
                     echo -e "${RED}端口无效。${NC}"
+                elif [ ! -f "$CONFIG_FILE" ]; then
+                    echo "尚未设置任何限制"
                 elif ! load_policies || ! interactive_confirm_current_ssh "" "$port"; then
                     echo -e "${YELLOW}操作已取消。${NC}"
                 elif update_config_and_apply "del(.ports[\$port])" \
@@ -1537,7 +1570,7 @@ interactive_menu() {
                 fi
                 ;;
             3)
-                if ! load_policies || ! interactive_confirm_current_ssh "" ""; then
+                if ! read_configured_policies || ! interactive_confirm_current_ssh "" ""; then
                     echo -e "${YELLOW}操作已取消。${NC}"
                 elif apply_if_configured "$SSH_CONFIRMATION_TOKEN" && self_check; then
                     echo -e "${GREEN}自检/重建完成。${NC}"
@@ -1551,7 +1584,7 @@ interactive_menu() {
             *) echo -e "${RED}无效选择。${NC}" ;;
         esac
         echo
-        read -r -p "按回车继续..."
+        read -r -p "按回车继续..." || return 0
     done
 }
 
@@ -1577,6 +1610,11 @@ main() {
                 2) [ "$2" = --json ] || { usage; return 2; }; guard_status_json ;;
                 *) usage; return 2 ;;
             esac
+            ;;
+        --list)
+            [ $# -eq 1 ] || { usage; return 2; }
+            check_validation_dependency || return 1
+            show_status
             ;;
         --logs)
             [ $# -eq 1 ] || { usage; return 1; }
