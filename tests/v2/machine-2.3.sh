@@ -3,7 +3,7 @@
 # shellcheck disable=SC1090
 set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-CASES=(period-dates daily-accumulate period-rollover reset-day-recompute incomplete-records retention-floor retention-config first-sample empty-daily boot-and-rollback legacy-upgrade null-daily physical-only write-failure)
+CASES=(period-dates daily-accumulate period-rollover reset-day-recompute incomplete-records retention-floor retention-config first-sample empty-daily boot-and-rollback legacy-upgrade null-daily physical-only write-failure corrupt-recover corrupt-read new-interface)
 if [ "${1:-}" != --case ]; then
     failures=0
     for name in "${CASES[@]}"; do
@@ -167,6 +167,51 @@ EOF
         [ "$rc" -ne 0 ]
         [ "$(sha256sum "$MACHINE_TRAFFIC_FILE")" = "$before" ]
         (exec 5>"$CONFIG_DIR/.machine_traffic.lock"; command flock -n 5) ;;
+    corrupt-recover)
+        shopt -s nullglob
+        expected_copies=0
+        for broken in '{' '[]' 'null' '{"daily":[]}'; do
+            printf '%s\n' "$broken" > "$MACHINE_TRAFFIC_FILE"
+            cp "$MACHINE_TRAFFIC_FILE" "$T/broken-original"
+            netdev 1050 2060 110 220; collect_machine_traffic
+            jq -e '.daily["2026-12-02"]=={rx:0,tx:0} and .lifetime_raw.ifaces.ens3=={rx_bytes:1050,tx_bytes:2060}' "$MACHINE_TRAFFIC_FILE" >/dev/null
+            copies=("$MACHINE_TRAFFIC_FILE".corrupt.*)
+            expected_copies=$((expected_copies + 1))
+            [ "${#copies[@]}" -eq "$expected_copies" ]
+            matched=0
+            for copy in "${copies[@]}"; do
+                if cmp -s "$T/broken-original" "$copy"; then matched=$((matched + 1)); fi
+            done
+            [ "$matched" -eq 1 ]
+            grep -F 'machine_traffic.json 无法解析' "$NOTIFY_LOG_FILE" >/dev/null
+            netdev 1080 2100 130 250; collect_machine_traffic
+            jq -e '.daily["2026-12-02"]=={rx:50,tx:70}' "$MACHINE_TRAFFIC_FILE" >/dev/null
+        done ;;
+    corrupt-read)
+        shopt -s nullglob
+        for broken in '{' '[]' 'null' '{"daily":[]}'; do
+            printf '%s\n' "$broken" > "$MACHINE_TRAFFIC_FILE"
+            before=$(sha256sum "$MACHINE_TRAFFIC_FILE")
+            [ "$(machine_traffic_json 2>"$T/read-error")" = null ]
+            [ ! -s "$T/read-error" ]
+            [ -z "$(machine_traffic_summary 2>"$T/read-error")" ]
+            [ ! -s "$T/read-error" ]
+            [ "$(sha256sum "$MACHINE_TRAFFIC_FILE")" = "$before" ]
+        done
+        copies=("$MACHINE_TRAFFIC_FILE".corrupt.*)
+        [ "${#copies[@]}" -eq 0 ]
+        [ ! -e "$CONFIG_DIR/.machine_traffic.lock" ]
+        [ ! -e "$NOTIFY_LOG_FILE" ] ;;
+    new-interface)
+        seed
+        jq 'del(.lifetime_raw.ifaces.ens4)' "$MACHINE_TRAFFIC_FILE" > "$T/new"; mv "$T/new" "$MACHINE_TRAFFIC_FILE"
+        netdev 1050 2060 5000 6000; collect_machine_traffic
+        jq -e '.daily["2026-12-02"]=={rx:50,tx:60} and .lifetime_raw.ifaces.ens4=={rx_bytes:5000,tx_bytes:6000}' "$MACHINE_TRAFFIC_FILE" >/dev/null
+        netdev 1080 2100 5010 6020; collect_machine_traffic
+        jq -e '.daily["2026-12-02"]=={rx:90,tx:120}' "$MACHINE_TRAFFIC_FILE" >/dev/null
+        printf 'boot-b\n' > "$T/boot-id"
+        netdev 20 30 40 50; collect_machine_traffic
+        jq -e '.daily["2026-12-02"]=={rx:150,tx:200}' "$MACHINE_TRAFFIC_FILE" >/dev/null ;;
     *) printf 'unknown case: %s\n' "$2" >&2; exit 2 ;;
 esac
 [ ! -e "$T/unexpected" ]

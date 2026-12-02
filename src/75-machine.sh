@@ -43,7 +43,7 @@ machine_keep_days() {
 machine_traffic_json() {
     [ -f "$MACHINE_TRAFFIC_FILE" ] || { printf 'null\n'; return 0; }
     local data today day keep start next
-    data=$(jq -ce 'select(type == "object" and (.daily == null or (.daily | type) == "object"))' "$MACHINE_TRAFFIC_FILE") || return 1
+    data=$(jq -ce 'select(type == "object" and (.daily == null or (.daily | type) == "object"))' "$MACHINE_TRAFFIC_FILE" 2>/dev/null) || { printf 'null\n'; return 0; }
     today=$(get_current_date) || return 1
     day=$(machine_reset_day) || return 1
     keep=$(machine_keep_days) || return 1
@@ -74,7 +74,14 @@ collect_machine_traffic() (
     keep=$(machine_keep_days) || return 1
     cutoff=$(add_days_to_date "$today" "-$keep") || return 1
     if [ -f "$MACHINE_TRAFFIC_FILE" ]; then
-        data=$(jq -ce 'select(type == "object")' "$MACHINE_TRAFFIC_FILE") || return 1
+        if ! data=$(jq -ce 'select(type == "object" and (.daily == null or (.daily | type) == "object"))' "$MACHINE_TRAFFIC_FILE" 2>/dev/null); then
+            # 坏文件留副本后重新建基准，避免每分钟解析失败而永久停采。
+            local corrupt_copy
+            corrupt_copy=$(mktemp "$MACHINE_TRAFFIC_FILE.corrupt.$(date +%Y%m%d%H%M%S).XXXXXX") || return 1
+            cp "$MACHINE_TRAFFIC_FILE" "$corrupt_copy" 2>/dev/null || return 1
+            log_notification "machine_traffic.json 无法解析，已保留副本 $corrupt_copy 并从新基准继续"
+            data='{}'
+        fi
     fi
     # 2.2 升级或首次安装：只刷新基准，不迁移 monthly，不计升级前的采样间隔。
     # 已有 daily={} 仍按正常增量处理，不能再次丢掉这轮流量。
@@ -82,7 +89,7 @@ collect_machine_traffic() (
 
     local last_boot_id new_data="$data" samples=0
     last_boot_id=$(jq -r '.lifetime_raw.boot_id // ""' <<< "$data") || return 1
-    local iface line rx tx last_rx last_tx delta_rx delta_tx
+    local iface line rx tx last_rx last_tx known_iface delta_rx delta_tx
     for iface in "${interfaces[@]}"; do
         line=$(awk -v dev="${iface}:" '$1 == dev {print $2" "$10; exit}' "${PORT_TRAFFIC_DOG_MACHINE_PROC_NET_DEV:-/proc/net/dev}" 2>/dev/null) || return 1
         [ -n "$line" ] || continue
@@ -90,12 +97,16 @@ collect_machine_traffic() (
         [[ "$rx" =~ ^[0-9]+$ ]] && [[ "$tx" =~ ^[0-9]+$ ]] || continue
         last_rx=$(jq -r --arg i "$iface" '.lifetime_raw.ifaces[$i].rx_bytes // 0' <<< "$new_data") || return 1
         last_tx=$(jq -r --arg i "$iface" '.lifetime_raw.ifaces[$i].tx_bytes // 0' <<< "$new_data") || return 1
+        known_iface=$(jq -r --arg i "$iface" '.lifetime_raw.ifaces[$i] != null' <<< "$new_data") || return 1
         [[ "$last_rx" =~ ^[0-9]+$ ]] || last_rx=0
         [[ "$last_tx" =~ ^[0-9]+$ ]] || last_tx=0
         if [ "$first_run" = true ]; then
             delta_rx=0; delta_tx=0
         elif [ -n "$last_boot_id" ] && [ "$last_boot_id" != "$current_boot_id" ]; then
             delta_rx=$rx; delta_tx=$tx
+        elif [ "$last_boot_id" = "$current_boot_id" ] && [ "$known_iface" = false ]; then
+            # 同次开机新发现的网卡先记基准，不把发现前的累计量灌入今天。
+            delta_rx=0; delta_tx=0
         elif [ "$rx" -lt "$last_rx" ] || [ "$tx" -lt "$last_tx" ]; then
             delta_rx=$rx; delta_tx=$tx
         else
