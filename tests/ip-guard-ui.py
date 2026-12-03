@@ -333,6 +333,11 @@ fi
         self.base.config.write_text(json.dumps(config))
         self.data['config_sha256'] = hashlib.sha256(self.base.config.read_bytes()).hexdigest()
         self.data['ports']['8443'].update(online_ips=65535, connections=65535)
+        sources = self.data['ports']['8443']['sources']
+        address = '2001:0db8:ffff:abcd:0123:4567:89ab:cdef'
+        sources[0]['ip'] = address
+        self.assertEqual(len(address), 39)
+        self.assertEqual(len(sources), 51)
         self.save_state()
         before = self.base.snapshot()
         output = self.render(20, keys='6\n8443\n\n0\n', no_color='1')
@@ -342,10 +347,16 @@ fi
         self.assertIn('86400 秒', detail)
         self.assertIn('拒绝 10 次', detail)
         self.assertIn('只显示前 50', detail)
-        self.assertIn('空闲保留中', detail)
-        self.assertIn('2001:db8:ffff:ffff:ffff:ffff:ffff:ffff', ''.join(detail.split()))
-        last = time.strftime('%m-%d %H:%M', time.localtime(self.data['ports']['8443']['sources'][0]['last_seen']))
-        self.assertIn(last, detail)
+        lines = detail.splitlines()
+        row = lines.index(address[:20])
+        self.assertEqual(lines[row] + lines[row + 1], address)
+        last = time.strftime('%m-%d %H:%M', time.localtime(sources[0]['last_seen']))
+        self.assertEqual(lines[row + 2:row + 4], ['连接 999', '最后活动 ' + last])
+        ipv4_rows = [line for line in lines if re.fullmatch(r'(?:[0-9]+\.){3}[0-9]+', line)]
+        self.assertEqual(ipv4_rows, [source['ip'] for source in sources[1:50]])
+        last_row = lines.index(sources[49]['ip'])
+        self.assertEqual(lines[last_row + 1], '空闲保留中')
+        self.assertNotIn(sources[50]['ip'], detail)
         self.assertEqual(before, self.base.snapshot())
 
     def test_details_unknown_and_eof_never_write(self):
