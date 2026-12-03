@@ -1365,20 +1365,27 @@ apply_if_configured() {
     install_service
 }
 
-runtime_state_valid() {
-    local pid digest now
+read_runtime_state() {
     [ -f "$DAEMON_STATE_FILE" ] || return 1
-    pid=$(jq -er '.pid | select(type == "number" and . > 0 and floor == .)' "$DAEMON_STATE_FILE") || return 1
-    kill -0 "$pid" 2>/dev/null || return 1
+    local snapshot
+    snapshot=$(<"$DAEMON_STATE_FILE") 2>/dev/null || return 1
+    printf '%s\n' "$snapshot"
+}
+
+runtime_state_valid() {
+    local snapshot pid digest now
+    if [ "$#" -gt 0 ]; then snapshot=$1; else snapshot=$(read_runtime_state) || return 1; fi
     digest=$(sha256sum "$CONFIG_FILE") || return 1
     digest=${digest%% *}
     now=$(date +%s)
-    jq -e --arg digest "$digest" --argjson queue "$QUEUE_NUMBER" --argjson now "$now" \
+    pid=$(jq -ers --arg digest "$digest" --argjson queue "$QUEUE_NUMBER" --argjson now "$now" \
         --argjson age "$((RECONCILE_SECONDS + 12))" '
-        .owner == "port-traffic-dog-ip-guard:v2" and .queue == $queue and
-        .config_sha256 == $digest and .updated_at <= ($now + 1) and
-        .updated_at >= ($now - $age) and (.ports | type == "object")' \
-        "$DAEMON_STATE_FILE" >/dev/null || return 1
+        select(length == 1) | .[0] | objects |
+        select(.owner == "port-traffic-dog-ip-guard:v2" and .queue == $queue and
+               .config_sha256 == $digest and .updated_at <= ($now + 1) and
+               .updated_at >= ($now - $age) and (.ports | type == "object")) |
+        .pid | select(type == "number" and . > 0 and floor == .)' <<< "$snapshot") || return 1
+    kill -0 "$pid" 2>/dev/null || return 1
     awk -v queue="$QUEUE_NUMBER" -v pid="$pid" \
         '$1 == queue && $2 == pid {found=1} END {exit !found}' \
         /proc/net/netfilter/nfnetlink_queue 2>/dev/null
@@ -1410,19 +1417,17 @@ guard_status_json() {
     fi
     if [ -f "$CONFIG_FILE" ] && validate_config_file "$CONFIG_FILE" >/dev/null 2>&1; then
         config=$(jq -cs 'if length == 1 then .[0] else {ports:{}} end' "$CONFIG_FILE" 2>/dev/null) || config='{"ports":{}}'
-        if runtime_state_valid >/dev/null 2>&1; then
-            runtime=$(jq -cs 'if length == 1 then .[0] else {} end' "$DAEMON_STATE_FILE" 2>/dev/null) || runtime='{}'
-            live=true
-        fi
+        if [ "$#" -gt 0 ]; then runtime=$1; else runtime=$(read_runtime_state) || runtime='{}'; fi
+        if runtime_state_valid "$runtime" >/dev/null 2>&1; then live=true; else runtime='{}'; fi
     fi
-    jq -cn --argjson config "$config" --argjson runtime "$runtime" --argjson live "$live" \
+    jq -c --argjson config "$config" --argjson live "$live" \
         --argjson installed "$installed" --arg service "$service" --argjson queue "$queue" '
         def object: if type == "object" then . else {} end;
         def count: if type == "number" and . >= 0 and floor == . then . else null end;
         def reject:
             if type == "object" and (.reason | IN("ip_limit", "connection_limit"))
             then {at:(.at | count), port:(.port | count), reason} else null end;
-        ($runtime | object) as $r |
+        (. | object) as $r |
         {installed:$installed, service:$service, engine_live:$live, queue:$queue,
          started_at:(if $live then ($r.started_at | count) else null end),
          rejected_total:(if $live then ($r.rejected_total | count) else null end),
@@ -1435,7 +1440,7 @@ guard_status_json() {
                      online_ips:(if $live then ($s.online_ips | count) else null end),
                      connections:(if $live then ($s.connections | count) else null end),
                      idle_ips:(if $live then ($s.idle_ips | count) else null end),
-                     rejected:(if $live then ($s.rejected | count) else null end)}))}'
+                     rejected:(if $live then ($s.rejected | count) else null end)}))}' <<< "$runtime"
 }
 
 guard_status_text() {
@@ -1466,17 +1471,18 @@ show_status() {
     echo "口径: 每个本机 TCP 服务端口，IPv4/IPv6 合计；每项 0 表示不限。"
     echo "仅保护本机 INPUT；首个 SYN 直接准入，已有活跃连接保留。"
     echo "连接关闭后按快照回收（默认每 ${RECONCILE_SECONDS} 秒）；空闲 IP 名额可让给新来源。"
-    local port ips connections
+    local port ips connections snapshot counts
     local live=false
-    if runtime_state_valid; then live=true; fi
+    if snapshot=$(read_runtime_state) && runtime_state_valid "$snapshot" 2>/dev/null; then live=true; fi
     if [ ${#POLICY_LIMIT[@]} -eq 0 ]; then
         echo "尚未设置任何限制"
     fi
     for port in $(printf '%s\n' "${!POLICY_LIMIT[@]}" | sort -n); do
         ips="未知"; connections="未知"
         if [ "$live" = true ]; then
-            ips=$(jq -r --arg port "$port" '.ports[$port].online_ips // "未知"' "$DAEMON_STATE_FILE")
-            connections=$(jq -r --arg port "$port" '.ports[$port].connections // "未知"' "$DAEMON_STATE_FILE")
+            counts=$(jq -r --arg port "$port" '.ports[$port] |
+                [(.online_ips // "未知"),(.connections // "未知")] | @tsv' <<< "$snapshot") || return 1
+            IFS=$'\t' read -r ips connections <<< "$counts"
         fi
         echo "端口 $port: 在线 IP $ips / ${POLICY_LIMIT[$port]}；连接 $connections / ${POLICY_CONNECTIONS[$port]}（0=不限）"
     done
@@ -1797,12 +1803,13 @@ guard_ui_menu() {
 }
 
 guard_ui_details() {
-    local data port columns fields max_ips max_connections idle ips connections rejected
+    local data snapshot port columns fields max_ips max_connections idle ips connections rejected
     local records sources_truncated sources ip source_connections last_seen activity
     printf '\n'
     read -r -p '查看哪个 TCP 端口: ' port || return 0
     printf '\n'
-    data=$(guard_status_json) || return 1
+    snapshot=$(read_runtime_state) || snapshot='{}'
+    data=$(guard_status_json "$snapshot") || return 1
     if ! fields=$(jq -er --arg port "$port" '.ports[$port] | objects |
         [.max_ips,.max_connections,.idle_timeout,(.online_ips // "null"),
          (.connections // "null"),(.rejected // "未知")] | @tsv' <<< "$data"); then
@@ -1812,26 +1819,57 @@ guard_ui_details() {
     IFS=$'\t' read -r max_ips max_connections idle ips connections rejected <<< "$fields"
     columns=$(guard_ui_columns)
     guard_ui_title "端口 $port 详情"
-    guard_ui_pair "$columns" "上限：在线 IP $(guard_ui_value "$ips" "$max_ips")" \
-        "连接 $(guard_ui_value "$connections" "$max_connections")" '；'
-    guard_ui_pair "$columns" "空闲保留 $idle 秒" "自启动以来拒绝 $rejected 次" '；'
+    if [ "$columns" -lt 28 ]; then
+        printf '在线 IP 上限\n%s\n连接数上限\n%s\n' \
+            "$(guard_ui_value "$ips" "$max_ips")" "$(guard_ui_value "$connections" "$max_connections")"
+        printf '空闲保留 %s 秒\n拒绝 %s 次\n' "$idle" "$rejected"
+    else
+        guard_ui_pair "$columns" "上限：在线 IP $(guard_ui_value "$ips" "$max_ips")" \
+            "连接 $(guard_ui_value "$connections" "$max_connections")" '；'
+        guard_ui_pair "$columns" "空闲保留 $idle 秒" "自启动以来拒绝 $rejected 次" '；'
+    fi
     if [ "$(jq -r '.engine_live' <<< "$data")" != true ]; then
-        printf '无可信来源记录。\n引擎未运行或状态未核验。\n'
+        printf '无可信来源记录。\n'
+        if [ "$columns" -lt 28 ]; then
+            printf '引擎状态未核验。\n'
+        else
+            printf '引擎未运行或状态未核验。\n'
+        fi
         return 0
     fi
     records=$(jq -r --arg port "$port" '.ports[$port] | objects |
         (if .sources_truncated == true then "true" else "false" end),
         (.sources | arrays | .[:50][] | objects |
          select(.ip | strings | length <= 39 and test("^[0-9A-Fa-f:.]+$") and (test("[[:space:]]") | not)) |
-         [.ip,(.connections // "未知"),(.last_seen // "null")] | @tsv)' "$DAEMON_STATE_FILE" 2>/dev/null) || records=''
+         [.ip,(.connections // "未知"),(.last_seen // "null")] | @tsv)' <<< "$snapshot" 2>/dev/null) || records=''
     sources_truncated=${records%%$'\n'*}
     if [[ "$records" != *$'\n'* ]]; then
         printf '无可信来源记录。\n'
         return 0
     fi
     sources=${records#*$'\n'}
-    [ "$sources_truncated" != true ] || printf '来源超过 50 条，只显示前 50 条。\n'
+    if [ "$sources_truncated" = true ]; then
+        if [ "$columns" -lt 28 ]; then
+            printf '来源只显示前 50 条。\n'
+        else
+            printf '来源超过 50 条，只显示前 50 条。\n'
+        fi
+    fi
     while IFS=$'\t' read -r ip source_connections last_seen; do
+        if [ "$columns" -lt 28 ]; then
+            # The address is ASCII and can be longer than the terminal.
+            while [ "${#ip}" -gt "$columns" ]; do
+                printf '%s\n' "${ip:0:columns}"
+                ip=${ip:columns}
+            done
+            printf '%s\n' "$ip"
+            if [ "$source_connections" = 0 ]; then
+                printf '空闲保留中\n'
+            else
+                printf '连接 %s\n最后活动 %s\n' "$source_connections" "$(guard_ui_time "$last_seen")"
+            fi
+            continue
+        fi
         if [ "$source_connections" = 0 ]; then
             activity='空闲保留中'
         else

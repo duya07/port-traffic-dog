@@ -201,6 +201,46 @@ exec "$PTD_REAL_AWK" "${args[@]}"
         self.assert_unknown(data)
         self.assertFalse(self.config_dir.exists())
 
+    def test_status_views_use_the_snapshot_that_passed_validation(self):
+        runtime = self.configured()
+        replacement = self.root / 'worker-next-state.json'
+        replacement.write_text(json.dumps({'owner': 'foreign', 'ports': {
+            '8443': {'online_ips': 99, 'connections': 88}}}))
+        self.env.update(PTD_TEST_STATE=str(self.state), PTD_TEST_NEXT_STATE=str(replacement))
+        self.command('awk', '''args=("$@")
+last=$((${#args[@]} - 1))
+if [ "${args[$last]}" = /proc/net/netfilter/nfnetlink_queue ]; then
+    args[$last]="$PTD_QUEUE_FIXTURE"
+    "$PTD_REAL_AWK" "${args[@]}" || exit "$?"
+    # The writer advances after the queue check, before status displays any counts.
+    cp -- "$PTD_TEST_NEXT_STATE" "$PTD_TEST_STATE"
+else
+    exec "$PTD_REAL_AWK" "${args[@]}"
+fi
+''')
+        for arguments in (('--list',), ('--status', '--json')):
+            with self.subTest(arguments=arguments):
+                self.state.write_text(json.dumps(runtime))
+                before = self.snapshot()
+                result = subprocess.run([BASH, str(GUARD), *arguments], env=self.env,
+                                        text=True, capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stderr, '')
+                self.assertEqual(self.state.read_bytes(), replacement.read_bytes())
+                del before[str(self.state)]
+                after = self.snapshot()
+                del after[str(self.state)]
+                self.assertEqual(before, after)
+                self.assertFalse(self.calls.exists())
+                if arguments[0] == '--list':
+                    self.assertIn('端口 8443: 在线 IP 2 / 2；连接 5 / 20', result.stdout)
+                    self.assertIn('端口 9000: 在线 IP 1 / 0；连接 3 / 5', result.stdout)
+                else:
+                    data = json.loads(result.stdout)
+                    self.assertTrue(data['engine_live'])
+                    self.assertEqual(data['ports']['8443']['connections'], 5)
+                    self.assertEqual(data['ports']['9000']['connections'], 3)
+
     def test_text_and_bad_arguments_never_initialize(self):
         result = self.run_status()
         self.assertEqual(result.returncode, 0, result.stderr)

@@ -290,6 +290,56 @@ class GuardUI(unittest.TestCase):
                 self.assert_width(output, columns)
         self.assertEqual(before, self.base.snapshot())
 
+    def test_details_use_the_same_verified_source_snapshot(self):
+        self.configured()
+        count = self.base.root / 'queue-checks'
+        replacement = self.base.root / 'worker-next-state.json'
+        replacement.write_text(json.dumps({'owner': 'foreign', 'ports': {'8443': {'sources': [
+            {'ip': '192.0.2.254', 'connections': 5, 'last_seen': int(time.time())}]}}}))
+        self.base.env.update(PTD_TEST_STATE=str(self.base.state), PTD_TEST_NEXT_STATE=str(replacement),
+                             PTD_TEST_QUEUE_CHECKS=str(count))
+        self.base.command('awk', '''args=("$@")
+last=$((${#args[@]} - 1))
+if [ "${args[$last]}" = /proc/net/netfilter/nfnetlink_queue ]; then
+    args[$last]="$PTD_TEST_QUEUE"
+    "$PTD_REAL_AWK" "${args[@]}" || exit "$?"
+    if [ -f "$PTD_TEST_QUEUE_CHECKS" ]; then
+        cp -- "$PTD_TEST_NEXT_STATE" "$PTD_TEST_STATE"
+    else
+        touch "$PTD_TEST_QUEUE_CHECKS"
+    fi
+else
+    exec "$PTD_REAL_AWK" "${args[@]}"
+fi
+''')
+        output = self.render(80, keys='6\n8443\n\n0\n', no_color='1')
+        detail = output.split('端口 8443 详情', 1)[1].split('按回车继续', 1)[0]
+        self.assertEqual(self.base.state.read_bytes(), replacement.read_bytes())
+        self.assertIn('2001:db8:ffff:ffff:ffff:ffff:ffff:ffff', detail)
+        self.assertNotIn('192.0.2.254', output)
+
+    def test_details_fit_twenty_columns_and_preserve_values(self):
+        self.configured()
+        config = json.loads(self.base.config.read_text())
+        config['ports']['8443'] = {'max_ips': 65535, 'max_connections': 65535, 'idle_timeout': 86400}
+        self.base.config.write_text(json.dumps(config))
+        self.data['config_sha256'] = hashlib.sha256(self.base.config.read_bytes()).hexdigest()
+        self.data['ports']['8443'].update(online_ips=65535, connections=65535)
+        self.save_state()
+        before = self.base.snapshot()
+        output = self.render(20, keys='6\n8443\n\n0\n', no_color='1')
+        detail = output.split('端口 8443 详情', 1)[1].split('按回车继续', 1)[0]
+        self.assert_width('端口 8443 详情\n' + detail, 20)
+        self.assertEqual(detail.count('65535 / 65535'), 2)
+        self.assertIn('86400 秒', detail)
+        self.assertIn('拒绝 10 次', detail)
+        self.assertIn('只显示前 50', detail)
+        self.assertIn('空闲保留中', detail)
+        self.assertIn('2001:db8:ffff:ffff:ffff:ffff:ffff:ffff', ''.join(detail.split()))
+        last = time.strftime('%m-%d %H:%M', time.localtime(self.data['ports']['8443']['sources'][0]['last_seen']))
+        self.assertIn(last, detail)
+        self.assertEqual(before, self.base.snapshot())
+
     def test_details_unknown_and_eof_never_write(self):
         self.configured()
         self.data['pid'] = 2147483647
