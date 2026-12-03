@@ -445,7 +445,7 @@ menu_notify_monitors() {
 manage_notification_channel() {
     local c="$1" title choice v chat base interval rc ids last=6 display action width address_width
     title=$(notification_channel_name "$c")
-    [ "$c" != feishu ] || last=8
+    if webhook_supports_signing "$c"; then last=8; fi
     while true; do
         ui_title "$title 通知"
         ui_kv "通道" "$(channel_enabled "$c" && echo 已开启 || echo 未开启)"
@@ -465,20 +465,20 @@ manage_notification_channel() {
                 ui_kv '地址' ''
                 printf '  %s\n' "$(ui_truncate "$display" "$((width + 10))")"
             fi
-            if [ "$c" = feishu ]; then
-                ui_kv '签名' "$(jq -r '.notifications.feishu.secret | if type == "string" and length > 0 then "已设置" else "未设置" end' "$CONFIG_FILE")"
-                ui_kv '关键词' "$(ui_truncate "$(cfg '.notifications.feishu.keyword // "未设置"')" "$width")"
+            if webhook_supports_signing "$c"; then
+                ui_kv '签名' "$(jq -r --arg c "$c" '.notifications[$c].secret | if type == "string" and length > 0 then "已设置" else "未设置" end' "$CONFIG_FILE")"
+                ui_kv '关键词' "$(ui_truncate "$(cfg ".notifications.${c}.keyword // \"未设置\"")" "$width")"
             fi
         fi
         echo
         if [ "$c" = telegram ]; then ui_option 1 "设置 Bot Token 与接收者"; else ui_option 1 "设置 Webhook 地址"; fi
         ui_option 2 "设置服务器名称"
         ui_option 3 "开关定时报告并设置周期"
-        if [ "$c" = feishu ]; then ui_option 4 '发送测试消息'; else ui_option 4 '立即发送一次测试报告'; fi
+        if webhook_supports_signing "$c"; then ui_option 4 '发送测试消息'; else ui_option 4 '立即发送一次测试报告'; fi
         [ "$c" != telegram ] || ui_option 5 "切换 API 线路"
         if webhook_channel "$c" && ! channel_enabled "$c"; then action='开启'; else action='关闭'; fi
         ui_option 6 "${action}此通道"
-        if [ "$c" = feishu ]; then ui_option 7 '设置签名密钥'; ui_option 8 '设置关键词'; fi
+        if webhook_supports_signing "$c"; then ui_option 7 '设置签名密钥'; ui_option 8 '设置关键词'; fi
         ui_rule
         ui_option 0 "返回"
         ui_prompt "$last" choice || return 0
@@ -550,13 +550,13 @@ manage_notification_channel() {
                     config_update ".notifications.${c}.enabled = false" && cron_sync || true
                 fi ;;
             7)
-                [ "$c" = feishu ] || continue
+                webhook_supports_signing "$c" || continue
                 IFS= read -r -s -p ' 签名密钥（回车保留）: ' v || return 0
                 printf '\n'
                 [ -n "$v" ] || continue
                 webhook_save_configuration "$c" secret "$v" && echo -e "${GREEN}已保存${NC}" ;;
             8)
-                [ "$c" = feishu ] || continue
+                webhook_supports_signing "$c" || continue
                 IFS= read -r -p ' 关键词（回车保留）: ' v || return 0
                 [ -n "$v" ] || continue
                 webhook_save_configuration "$c" keyword "$v" && echo -e "${GREEN}已保存${NC}" ;;
@@ -585,6 +585,7 @@ manage_notifications() {
         ui_kv "Telegram" "$(channel_summary telegram)"
         ui_kv "企业微信" "$(channel_summary wecom)"
         ui_webhook_summary feishu
+        ui_webhook_summary dingtalk
         ui_kv "推送范围" "$(notify_scope_summary)"
         if [ "$(cfg '.notifications.quota_alerts.enabled != false')" = true ]; then
             alerts="已开启"
@@ -598,9 +599,10 @@ manage_notifications() {
         ui_option 4 "查看通知日志"
         ui_option 5 "配额提前告警（${alerts}，切换）"
         ui_option 6 '飞书设置'
+        ui_option 7 '钉钉设置'
         ui_rule
         ui_option 0 "返回"
-        ui_prompt 6 choice || return 0
+        ui_prompt 7 choice || return 0
         case "$choice" in
             1) manage_notification_channel telegram ;;
             2) manage_notification_channel wecom ;;
@@ -610,6 +612,7 @@ manage_notifications() {
                pause ;;
             5) config_update '.notifications.quota_alerts.enabled = (.notifications.quota_alerts.enabled == false)' ;;
             6) manage_notification_channel feishu ;;
+            7) manage_notification_channel dingtalk ;;
             0|"") return 0 ;;
         esac
     done

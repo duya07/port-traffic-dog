@@ -17,13 +17,15 @@ default_config_json() {
                      status_notifications: { enabled: false, interval: "1h" } },
             feishu: { enabled: false, webhook_url: "", server_name: "", secret: "", keyword: "",
                       status_notifications: { enabled: false, interval: "1h" } },
+            dingtalk: { enabled: false, webhook_url: "", server_name: "", secret: "", keyword: "",
+                        status_notifications: { enabled: false, interval: "1h" } },
             quota_alerts: { enabled: true, thresholds: [80, 90], state: {} }
         }
     }'
 }
 
 # 渠道标识同时用于调度、发送和配额档位。
-readonly -a NOTIFICATION_CHANNELS=(telegram wecom feishu)
+readonly -a NOTIFICATION_CHANNELS=(telegram wecom feishu dingtalk)
 readonly WEBHOOK_URL_JQ='
     def webhook_url_ok($channel):
         type == "string" and (test("[\\x00-\\x20\\x7f]") | not) and
@@ -128,11 +130,11 @@ else
     (if ((.global.next_monitor_id // 1) | type) != "number" then "global.next_monitor_id 无效" else empty end),
     (if (.global // {} | has("machine_reset_day")) and ((.global.machine_reset_day | day_ok) | not)
      then "global.machine_reset_day 无效（1-31 整数）" else empty end),
-    (.notifications // {} | to_entries[] | select(.key | IN("telegram","wecom","feishu")) |
+    (.notifications // {} | to_entries[] | select(.key | IN("telegram","wecom","feishu","dingtalk")) |
       .key as $c | .value |
       (if ((.enabled // false) | type) != "boolean" then "\($c) 开关无效" else empty end),
       (if ((.status_notifications.interval // "1h") | interval_ok) | not then "\($c) 推送周期无效" else empty end),
-      (if $c == "feishu" then webhook_errors($c) else empty end)),
+      (if $c == "feishu" or $c == "dingtalk" then webhook_errors($c) else empty end)),
     (.notifications.telegram // {} | telegram_errors),
      (.notifications.quota_alerts | quota_alert_errors)
   ]

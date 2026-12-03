@@ -23,6 +23,7 @@ import threading
 import time
 import unicodedata
 import unittest
+from urllib.parse import quote, urlsplit
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -37,7 +38,7 @@ STUBS = r'''
 check_private_args() {
     local value
     for value in "$@"; do
-        if [[ "$value" == *fixture-private-* ]]; then
+        if [[ "$value" == *fixture-private-* || "$value" == *SECtestsecret* ]]; then
             touch "$PTD_NOTIFY_TMP/leaked-argv"
             return 97
         fi
@@ -83,7 +84,9 @@ hostname() { printf '%s\n' node.example.invalid; }
 date() {
     case "${*: -1}" in
         +%s) echo 1700000000 ;;
-        +%s%3N) echo 1700000000000 ;;
+        +%s%3N)
+            if [ "${PTD_DING_DATE_NO_MILLIS:-0}" = 1 ]; then echo 1700000000%3N;
+            else echo 1700000000000; fi ;;
         *) command date "$@" ;;
     esac
 }
@@ -330,9 +333,9 @@ class Webhooks(unittest.TestCase):
         self.channel('feishu', PRIVATE + 'old-feishu-6789', secret=FEISHU_SECRET)
         endpoint = self.url(PRIVATE + 'new-feishu-4567')
         transcript = self.menu_transcript([
-            ('请选择 [0-6]', b'6'), ('请选择 [0-8]', b'1'),
+            ('请选择 [0-7]', b'6'), ('请选择 [0-8]', b'1'),
             ('Webhook 地址（回车保留）: ', endpoint.encode()),
-            ('请选择 [0-8]', b'0'), ('请选择 [0-6]', b'0'),
+            ('请选择 [0-8]', b'0'), ('请选择 [0-7]', b'0'),
         ])
         for number, label in enumerate(('Telegram 设置', '企业微信设置', '选择推送的监控项',
                                         '查看通知日志', '配额提前告警', '飞书设置'), 1):
@@ -422,21 +425,25 @@ class Webhooks(unittest.TestCase):
 
     def test_previous_cron_removes_new_rows_without_changing_lock(self):
         self.channel('feishu', 'cron-feishu', status_notifications={'enabled': True, 'interval': '15m'})
+        self.channel('dingtalk', 'cron-ding', status_notifications={'enabled': True, 'interval': '30m'})
         self.channel('wecom', 'cron-wecom', status_notifications={'enabled': True, 'interval': '1h'})
         self.assert_rc(self.cmd(['--refresh-notification-cron']))
         cron = self.folder / 'cron'
         content = cron.read_text()
         self.assertIn(f'*/15 * * * * {self.folder}/dog --send-status feishu >/dev/null 2>&1  # port-traffic-dog feishu\n', content)
+        self.assertIn(f'*/30 * * * * {self.folder}/dog --send-status dingtalk >/dev/null 2>&1  # port-traffic-dog dingtalk\n', content)
         self.assertIn(OTHER_CRON, content)
         self.assertTrue((self.folder / 'shared-cron.lock').is_file())
         old = self.folder / 'old.sh'
         old.write_bytes(subprocess.check_output(['git', '-C', str(ROOT), 'show', f'{PREVIOUS}:port-traffic-dog.sh']))
-        state = self.cfg()['notifications']['feishu']
+        names = ('feishu', 'dingtalk')
+        state = {name: self.cfg()['notifications'][name] for name in names}
         self.assert_rc(self.cmd(['machine', '--reset-day', '15'], script=old))
-        self.assertEqual(self.cfg()['notifications']['feishu'], state)
+        self.assertEqual({name: self.cfg()['notifications'][name] for name in names}, state)
         self.assert_rc(self.cmd(['--refresh-notification-cron'], script=old))
         downgraded = cron.read_text()
-        self.assertEqual(downgraded, ''.join(line for line in content.splitlines(keepends=True) if '--send-status feishu' not in line))
+        self.assertEqual(downgraded, ''.join(line for line in content.splitlines(keepends=True)
+                                             if not any(f'--send-status {name} ' in line for name in names)))
         for script in (old, DOG):
             env = dict(self.env, DOG_NOTIFY_TEST_SCRIPT=str(script))
             env.pop('TRAFFIC_TOOLS_CRONTAB_LOCK_FILE')
@@ -444,9 +451,99 @@ class Webhooks(unittest.TestCase):
             self.assert_rc(result)
             self.assertEqual(result.stdout, b'/run/lock/traffic-tools-crontab.lock\n')
 
+    def test_dingtalk_signature_query_and_keyword(self):
+        endpoint = self.url(PRIVATE + 'ding-7890?marker=first&access_token=fixture-private-key-2468')
+        secret = 'SECtestsecret'
+        self.replies['/fixture-private-ding-7890'] = (200, b'{"errcode":0}', 0)
+        self.assert_rc(self.cmd(['notify', 'dingtalk', '--url', '-', '--secret', '-',
+                                 '--keyword', '钉钉通知', '--enable'], f'{endpoint}\n{secret}\n'.encode()))
+        state = self.cfg()['notifications']['dingtalk']
+        self.assertEqual((state['webhook_url'], state['secret'], state['keyword'], state['enabled']),
+                         (endpoint, secret, '钉钉通知', True))
+        self.assert_rc(self.cmd(['notify', 'test', 'dingtalk']))
+        self.assertEqual(len(self.requests), 1)
+        target, headers, body = self.requests[0]
+        sign = '7LVwF0dAF3/+MRRulbpE4y72Ogzykc6bS2nG4I99T4s='
+        self.assertEqual(target, urlsplit(endpoint).path + '?' + urlsplit(endpoint).query +
+                         '&timestamp=1700000000000&sign=' + quote(sign, safe=''))
+        self.assertEqual(headers.get('Content-Type'), 'application/json')
+        payload = json.loads(body)
+        self.assertEqual(set(payload), {'msgtype', 'text'})
+        self.assertEqual(payload['msgtype'], 'text')
+        self.assertTrue(payload['text']['content'].startswith('钉钉通知 '))
+        log = (self.config.parent / 'logs' / 'notification.log').read_text()
+        for item in (PRIVATE, secret, sign, quote(sign, safe='')):
+            self.assertTrue(item not in log, '钉钉凭据出现在日志')
+        self.assertIn('…2468', log)
+        env = dict(self.env, PTD_DING_DATE_NO_MILLIS='1')
+        self.assert_rc(self.cmd(['notify', 'test', 'dingtalk'], env=env))
+        self.assertEqual(self.requests[1][0], target)
+
+    def test_dingtalk_body_limit_and_business_code(self):
+        self.channel('dingtalk', 'long-ding')
+        self.replies['/long-ding'] = (200, b'{"errcode":0}', 0)
+        text = ('中文😀\n"\\' * 5500).encode()
+        self.assert_rc(self.functions('text=$(command cat)\nwebhook_send dingtalk "$text" status info 状态报告', text))
+        target, _, body = self.requests[0]
+        self.assertEqual(target, '/long-ding')
+        self.assertGreater(len(body), 19970)
+        self.assertLessEqual(len(body), 20000)
+        view = json.loads(body)['text']['content']
+        prefix, suffix = view[:-len('…（已截断）')], view[-len('…（已截断）'):]
+        self.assertEqual(suffix, '…（已截断）')
+        self.assertTrue(text.startswith(prefix.encode()))
+        for code, response, rc in [(201, b'{"errcode":0}', 0), (200, b'{"errcode":9}', 1),
+                                   (200, b'{"errcode":"0"}', 1), (429, b'{"errcode":0}', 1)]:
+            with self.subTest(code=code, expected=rc):
+                self.replies['/long-ding'] = (code, response, 0)
+                before = len(self.requests)
+                self.assert_rc(self.cmd(['notify', 'test', 'dingtalk']), rc)
+                self.assertEqual(len(self.requests), before + 1)
+
+    def test_dingtalk_quota_retry_and_ready_schedule(self):
+        self.channel('feishu', 'other-feishu')
+        self.channel('dingtalk', 'ding-quota', status_notifications={'enabled': True, 'interval': '30m'})
+        self.replies['/ding-quota'] = (200, b'{"errcode":9}', 0)
+        self.assert_rc(self.cmd(['--refresh-notification-cron']))
+        cron = self.folder / 'cron'
+        self.assertIn(' --send-status dingtalk ', cron.read_text())
+        self.assert_rc(self.functions('quota_alerts_tick'), 1)
+        self.assertCountEqual([path for path, _, _ in self.requests], ['/other-feishu', '/ding-quota'])
+        state = self.cfg()['notifications']['quota_alerts']['state']['m1']['sent']
+        self.assertIsNotNone(state['feishu']['80'])
+        self.assertNotIn('80', state.get('dingtalk', {}))
+        self.replies['/ding-quota'] = (200, b'{"errcode":0}', 0)
+        self.assert_rc(self.functions('quota_alerts_tick'))
+        self.assertEqual(len(self.requests), 3)
+        self.assertEqual(self.requests[-1][0], '/ding-quota')
+        self.assertTrue(json.loads(self.requests[-1][2])['text']['content'].startswith('配额提前告警：已达 80%'))
+        self.assert_rc(self.cmd(['notify', 'dingtalk', '--url', '-'], b'\n'))
+        self.assertNotIn(' --send-status dingtalk ', cron.read_text())
+        self.assert_rc(self.cmd(['--send-status', 'dingtalk']))
+        self.assert_rc(self.cmd(['notify', 'test', 'dingtalk']), 1)
+        self.assert_rc(self.functions('quota_alerts_tick'))
+        self.assertEqual(len(self.requests), 3)
+
+    def test_dingtalk_menu_slot_and_hidden_signing_input(self):
+        self.channel('dingtalk', 'ding-menu')
+        summary = self.menu_transcript([('请选择 [0-', b'0')])
+        self.assertIn('7. 钉钉设置', summary)
+        secret = (PRIVATE + 'new-ding-secret').encode()
+        transcript = self.menu_transcript([
+            ('请选择 [0-7]', b'7'), ('请选择 [0-8]', b'7'),
+            ('签名密钥（回车保留）: ', secret),
+            ('请选择 [0-8]', b'0'), ('请选择 [0-7]', b'0'),
+        ])
+        self.assertIn('6. 飞书设置', transcript)
+        self.assertIn('7. 钉钉设置', transcript)
+        self.assertIn('钉钉      ●', transcript)
+        self.assertNotIn(PRIVATE, transcript)
+        self.assertEqual(self.cfg()['notifications']['dingtalk']['secret'], secret.decode())
+
     def test_export_keeps_migration_credentials_in_private_archive(self):
         endpoint = PRIVATE + 'export-address-9876'
         self.channel('feishu', endpoint, secret=FEISHU_SECRET)
+        self.channel('dingtalk', PRIVATE + 'ding-address-2233', secret=PRIVATE + 'ding-secret')
         self.channel('wecom', PRIVATE + 'wecom-address-5432')
         result = self.functions('export_config "$PTD_NOTIFY_TMP"')
         self.assert_rc(result)

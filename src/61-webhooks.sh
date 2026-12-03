@@ -1,7 +1,11 @@
 # ── Webhook 通知 ─────────────────────────────────────────────────────
 
 webhook_channel() {
-    case "$1" in wecom|feishu) return 0 ;; *) return 1 ;; esac
+    case "$1" in wecom|feishu|dingtalk) return 0 ;; *) return 1 ;; esac
+}
+
+webhook_supports_signing() {
+    [ "$1" = feishu ] || [ "$1" = dingtalk ]
 }
 
 notification_channel_name() {
@@ -9,6 +13,7 @@ notification_channel_name() {
         telegram) printf 'Telegram' ;;
         wecom) printf '企业微信' ;;
         feishu) printf '飞书' ;;
+        dingtalk) printf '钉钉' ;;
     esac
 }
 
@@ -55,7 +60,23 @@ webhook_hmac_sha256() {
     printf '%b' "$binary" | base64
 }
 
-# 飞书限制整个 JSON 请求体。企业微信 text 只限制 content 的 UTF-8 字节数。
+dingtalk_signed_url() {
+    local url="$1" secret="$2" timestamp signature separator
+    if ! timestamp=$(date +%s%3N 2>/dev/null) || ! [[ "$timestamp" =~ ^[0-9]+$ ]]; then
+        timestamp=$(date +%s) || return 1
+        timestamp+='000'
+    fi
+    signature=$(webhook_hmac_sha256 "$secret" "$timestamp"$'\n'"$secret") || return 1
+    signature=$(printf '%s' "$signature" | jq -sRr @uri) || return 1
+    case "$url" in
+        *\?|*\?*\&) separator='' ;;
+        *\?*) separator='&' ;;
+        *) separator='?' ;;
+    esac
+    printf '%s%stimestamp=%s&sign=%s' "$url" "$separator" "$timestamp" "$signature"
+}
+
+# 飞书和钉钉限制整个 JSON 请求体。企业微信只限制 content 的 UTF-8 字节数。
 webhook_text_payload() {
     local channel="$1" text="$2" timestamp="$3" signature="$4"
     printf '%s\0%s\0%s\0.' "$text" "$timestamp" "$signature" | jq -Rsc --arg c "$channel" '
@@ -108,23 +129,28 @@ webhook_post() {
 }
 
 webhook_send() {
-    local channel="$1" text="$2" settings url keyword secret timestamp='' signature='' payload
+    local channel="$1" text="$2" settings url display keyword secret timestamp='' signature='' payload
     settings=$(jq -ce --arg c "$channel" "$WEBHOOK_URL_JQ"'
         .notifications[$c] | select(.webhook_url | webhook_url_ok($c))' "$CONFIG_FILE" 2>/dev/null) || return 1
     url=$(jq -r '.webhook_url' <<< "$settings") || return 1
-    if [ "$channel" = feishu ]; then
+    display=$(webhook_mask_url "$url")
+    if webhook_supports_signing "$channel"; then
         keyword=$(jq -r '.keyword // ""' <<< "$settings") || return 1
         # 保留从已有 JSON 读取的签名密钥尾部换行。
         secret=$(jq -j '(.secret // ""), "."' <<< "$settings") || return 1
         secret=${secret%.}
         [ -z "$keyword" ] || text="$keyword $text"
         if [ -n "$secret" ]; then
-            timestamp=$(date +%s) || return 1
-            signature=$(webhook_hmac_sha256 "$timestamp"$'\n'"$secret" '') || return 1
+            if [ "$channel" = feishu ]; then
+                timestamp=$(date +%s) || return 1
+                signature=$(webhook_hmac_sha256 "$timestamp"$'\n'"$secret" '') || return 1
+            else
+                url=$(dingtalk_signed_url "$url" "$secret") || return 1
+            fi
         fi
     fi
     payload=$(webhook_text_payload "$channel" "$text" "$timestamp" "$signature") || return 1
-    webhook_post "$channel" "$url" "$payload" "$(webhook_mask_url "$url")"
+    webhook_post "$channel" "$url" "$payload" "$display"
 }
 
 # 私密输入和配置内容只经标准输入传给 jq；所有字段校验后只提交一次。
@@ -193,7 +219,7 @@ cli_webhook_notify() {
             --url|--secret)
                 [ "${2:-}" = '-' ] || { printf '凭据参数须用 - 从标准输入逐行读取。\n' >&2; return 2; }
                 if [ "$flag" = --secret ]; then
-                    [ "$channel" = feishu ] || { printf '此渠道不使用签名密钥。\n' >&2; return 2; }
+                    webhook_supports_signing "$channel" || { printf '此渠道不使用签名密钥。\n' >&2; return 2; }
                     field=secret
                 else field=webhook_url; fi
                 value=''
@@ -205,7 +231,7 @@ cli_webhook_notify() {
                 fi
                 shift 2 ;;
             --keyword)
-                [ "$channel" = feishu ] && [ "$#" -ge 2 ] || { printf '此渠道或参数不支持关键词。\n' >&2; return 2; }
+                webhook_supports_signing "$channel" && [ "$#" -ge 2 ] || { printf '此渠道或参数不支持关键词。\n' >&2; return 2; }
                 field=keyword; value="$2"; shift 2 ;;
             --enable|--disable)
                 field=enabled
