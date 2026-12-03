@@ -250,7 +250,7 @@ jq -n '
     init_config() { :; }
     load_policies() { POLICY_LIMIT=([3265]=2); }
     service_file_is_owned() { :; }
-    mock_systemctl() { [ "${1:-}" = "is-active" ]; }
+    mock_systemctl() { [[ "${1:-}" = is-active || "${1:-}" = daemon-reload ]]; }
     require_owned_table() { :; }
     runtime_state_valid() { :; }
     nft() { cat "$SELF_CHECK_FIXTURE"; }
@@ -266,7 +266,7 @@ jq '(.nftables[] | select(.rule?.chain == "guard_input" and
     init_config() { :; }
     load_policies() { POLICY_LIMIT=([3265]=2); }
     service_file_is_owned() { :; }
-    mock_systemctl() { [ "${1:-}" = "is-active" ]; }
+    mock_systemctl() { [[ "${1:-}" = is-active || "${1:-}" = daemon-reload ]]; }
     require_owned_table() { :; }
     runtime_state_valid() { :; }
     nft() { cat "$BROKEN_SELF_CHECK_FIXTURE"; }

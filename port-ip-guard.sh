@@ -14,6 +14,8 @@ readonly TABLE_OWNER_MARKER="port-traffic-dog-ip-guard:v1"
 SERVICE_NAME="${PTD_IP_GUARD_SERVICE_NAME:-port-traffic-dog-ip-guard.service}"
 SERVICE_FILE="${PTD_IP_GUARD_SERVICE_FILE:-/etc/systemd/system/$SERVICE_NAME}"
 readonly SERVICE_OWNER_MARKER="# PORT_TRAFFIC_DOG_IP_GUARD_SERVICE:v1"
+readonly SERVICE_DESCRIPTION="Port Traffic Dog active source IP guard"
+readonly SERVICE_LEGACY_DESCRIPTION="$SERVICE_DESCRIPTION (experimental)"
 INSTALLED_SCRIPT="${PTD_IP_GUARD_SCRIPT_PATH:-$CONFIG_DIR/port-ip-guard.sh}"
 SYSTEMCTL="${PTD_IP_GUARD_SYSTEMCTL:-systemctl}"
 RECONCILE_SECONDS="${PTD_IP_GUARD_RECONCILE_SECONDS:-2}"
@@ -1066,9 +1068,10 @@ run_daemon() {
     # 确认所有权后才允许退出清理，陌生同名表必须保留。
     inspect_table_state || return 1
     [ "$TABLE_STATE" != foreign ] || return 1
-    guard_log_event startup_requested 0
     trap cleanup_daemon EXIT
     trap request_daemon_stop INT TERM
+    guard_log_event startup_requested 0
+    [ "$DAEMON_STOP_REQUESTED" != true ] || return 0
     [ ${#POLICY_LIMIT[@]} -gt 0 ] || return 0
     rm -f -- "$DAEMON_STATE_FILE"
     run_admission_worker &
@@ -1078,19 +1081,24 @@ run_daemon() {
         worker_is_ready && break
         kill -0 "$DAEMON_LISTENER_PID" 2>/dev/null || break
         [ "$DAEMON_STOP_REQUESTED" != true ] || return 0
-        sleep 0.1
+        sleep 0.1 || [ "$DAEMON_STOP_REQUESTED" = true ] || return 1
     done
+    [ "$DAEMON_STOP_REQUESTED" != true ] || return 0
     worker_is_ready || {
+        [ "$DAEMON_STOP_REQUESTED" != true ] || return 0
         echo "准入队列未就绪，未启用限制。" >&2
         return 1
     }
     rebuild_firewall || {
+        [ "$DAEMON_STOP_REQUESTED" != true ] || return 0
         echo "无法建立 IP Guard nftables 规则。" >&2
         return 1
     }
+    [ "$DAEMON_STOP_REQUESTED" != true ] || return 0
     echo "IP Guard 已启动，端口数: ${#POLICY_LIMIT[@]}，队列: $QUEUE_NUMBER"
     while kill -0 "$DAEMON_LISTENER_PID" 2>/dev/null && [ "$DAEMON_STOP_REQUESTED" != true ]; do
-        sleep 0.2
+        # systemd can signal the foreground sleep along with the supervisor.
+        sleep 0.2 || [ "$DAEMON_STOP_REQUESTED" = true ] || return 1
     done
     if [ "$DAEMON_STOP_REQUESTED" = true ]; then
         return 0
@@ -1137,11 +1145,48 @@ service_file_is_owned() {
         return 0
     fi
 
-    # 兼容升级前由本组件创建、尚未带所有权标记的旧单元。
-    grep -Fxq 'Description=Port Traffic Dog active source IP guard (experimental)' "$SERVICE_FILE" &&
+    # 无标记的单元仍需符合本组件的完整服务契约。
+    grep -Fxq -e "Description=$SERVICE_LEGACY_DESCRIPTION" -e "Description=$SERVICE_DESCRIPTION" "$SERVICE_FILE" &&
         grep -Fxq 'Type=simple' "$SERVICE_FILE" &&
-        grep -Fxq 'Restart=always' "$SERVICE_FILE"
+        grep -Fxq -e 'Restart=always' -e 'Restart=on-failure' "$SERVICE_FILE"
 }
+
+refresh_service_unit() (
+    local temp_dir original updated marked=false
+    service_file_is_owned || return 1
+    if grep -Fxq "$SERVICE_OWNER_MARKER" "$SERVICE_FILE"; then
+        marked=true
+        if ! grep -Fxq -e "Description=$SERVICE_LEGACY_DESCRIPTION" -e 'Restart=always' "$SERVICE_FILE"; then
+            return 0
+        fi
+    fi
+
+    temp_dir=$(mktemp -d "$(dirname "$SERVICE_FILE")/.${SERVICE_NAME}.XXXXXX") || return 1
+    trap 'rm -f -- "$temp_dir/original" "$temp_dir/updated" "$temp_dir/expected"; rmdir -- "$temp_dir"' EXIT
+    original="$temp_dir/original"
+    updated="$temp_dir/updated"
+    cp -p -- "$SERVICE_FILE" "$original" && cp -p -- "$original" "$updated" || return 1
+    awk -v marked="$marked" -v marker="$SERVICE_OWNER_MARKER" \
+        -v old="Description=$SERVICE_LEGACY_DESCRIPTION" -v new="Description=$SERVICE_DESCRIPTION" '
+        BEGIN { if (marked != "true") print marker }
+        $0 == old { print new; next }
+        $0 == "Restart=always" { print "Restart=on-failure"; next }
+        { print }
+    ' "$original" > "$updated" || return 1
+    cp -- "$updated" "$temp_dir/expected" || return 1
+
+    # Refuse to overwrite a unit that changed while the new file was prepared.
+    service_file_is_owned && cmp -s -- "$original" "$SERVICE_FILE" || return 1
+    mv -fT -- "$updated" "$SERVICE_FILE" || return 1
+    if "$SYSTEMCTL" daemon-reload; then return 0; fi
+
+    # Keep the original unit after a failed reload unless another writer already replaced it.
+    if service_file_is_owned && cmp -s -- "$temp_dir/expected" "$SERVICE_FILE"; then
+        mv -fT -- "$original" "$SERVICE_FILE" && "$SYSTEMCTL" daemon-reload || true
+    fi
+    echo "无法刷新 IP Guard 服务单元。" >&2
+    return 1
+)
 
 install_service() {
     local service_dir temp_service load_state
@@ -1172,7 +1217,7 @@ install_service() {
     if cat > "$temp_service" <<EOF
 $SERVICE_OWNER_MARKER
 [Unit]
-Description=Port Traffic Dog active source IP guard (experimental)
+Description=$SERVICE_DESCRIPTION
 After=network-online.target nftables.service
 Wants=network-online.target
 StartLimitIntervalSec=0
@@ -1181,7 +1226,7 @@ StartLimitIntervalSec=0
 Type=simple
 ExecStart=$INSTALLED_SCRIPT --run
 ExecStopPost=-$INSTALLED_SCRIPT --fail-open
-Restart=always
+Restart=on-failure
 RestartSec=5
 
 [Install]
@@ -1308,8 +1353,11 @@ apply_if_configured() {
         inspect_table_state || return 1
         [ "$TABLE_STATE" != "foreign" ] || return 1
         stop_service_strict || return 1
-        fail_open_firewall
-        return $?
+        fail_open_firewall || return 1
+        if [ -e "$SERVICE_FILE" ] || [ -L "$SERVICE_FILE" ]; then
+            refresh_service_unit || return 1
+        fi
+        return 0
     fi
     check_dependencies || return 1
     inspect_table_state || return 1
@@ -1455,14 +1503,22 @@ self_check() {
     check_dependencies || return 1
     init_config || return 1
     load_policies || return 1
+    if [ ${#POLICY_LIMIT[@]} -gt 0 ] || [ -e "$SERVICE_FILE" ] || [ -L "$SERVICE_FILE" ]; then
+        service_file_is_owned || {
+            echo "IP_GUARD_STATUS=ERROR REASON=service-unit-unowned"
+            return 1
+        }
+        if [ -f "$SERVICE_FILE" ]; then
+            refresh_service_unit || {
+                echo "IP_GUARD_STATUS=ERROR REASON=service-unit-refresh-failed"
+                return 1
+            }
+        fi
+    fi
     if [ ${#POLICY_LIMIT[@]} -eq 0 ]; then
         echo "IP_GUARD_STATUS=IDLE"
         return 0
     fi
-    service_file_is_owned || {
-        echo "IP_GUARD_STATUS=ERROR REASON=service-unit-unowned"
-        return 1
-    }
     "$SYSTEMCTL" is-active --quiet "$SERVICE_NAME" 2>/dev/null || {
         echo "IP_GUARD_STATUS=ERROR REASON=service-inactive"
         return 1

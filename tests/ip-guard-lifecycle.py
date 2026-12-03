@@ -6,9 +6,11 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 
@@ -20,6 +22,8 @@ SCHEMA = 'port-traffic-dog-ip-guard-v1'
 OWNER = 'port-traffic-dog-ip-guard:v1'
 PORT = '8443'
 EMPTY = '尚未设置任何限制'
+DESCRIPTION = 'Port Traffic Dog active source IP guard'
+UNIT_MARKER = '# PORT_TRAFFIC_DOG_IP_GUARD_SERVICE:v1'
 
 
 class Lifecycle(unittest.TestCase):
@@ -44,6 +48,7 @@ class Lifecycle(unittest.TestCase):
         self.calls = self.root / 'calls.jsonl'
         self.kernel = self.root / 'kernel.json'
         self.manager = self.root / 'manager.json'
+        self.restarted_unit = self.root / 'restarted.service'
         self.queue = self.root / 'queue'
         self.shortcut = self.root / 'dog'
         self.shortcut.touch(mode=0o755)
@@ -61,8 +66,9 @@ class Lifecycle(unittest.TestCase):
                         PORT_TRAFFIC_DOG_DEPENDENCY_STATE_DIR=str(path / 'dependencies'),
                         PORT_TRAFFIC_DOG_LOCK_FILE=str(path / 'dog.lock'),
                         PTD_TEST_KERNEL=str(self.kernel), PTD_TEST_MANAGER=str(self.manager),
+                       PTD_TEST_RESTARTED_UNIT=str(self.restarted_unit),
                         PTD_TEST_CALLS=str(self.calls), PTD_TEST_QUEUE=str(self.queue),
-                        PTD_TEST_PID=str(os.getpid()), PTD_TEST_KEEP_ACTIVE='0',
+                        PTD_TEST_PID=str(os.getpid()), PTD_TEST_KEEP_ACTIVE='0', PTD_TEST_DAEMON_RELOAD_RC='0',
                         PTD_REAL_AWK=shutil.which('awk'), PTD_REAL_MKTEMP=shutil.which('mktemp'))
         self.mock_commands()
 
@@ -136,10 +142,14 @@ if name == 'nft':
         print('table inet %s {\\n comment "%s"\\n}' % (table, rules[0]['table']['comment']))
     elif args[:-1] in (['-c', '-f'], ['-f']):
         batch = Path(args[-1]).read_text()
-        if batch.strip() != 'delete table inet ' + table or not rules:
+        if batch.strip() == 'delete table inet ' + table and rules:
+            if len(args) == 2:
+                kernel.unlink()
+        elif f'create table inet {table} {{ comment "{owner}"; }}' in batch:
+            if len(args) == 2:
+                save(kernel, [{'table': {'family': 'inet', 'name': table, 'comment': owner}}])
+        else:
             sys.exit(77)
-        if len(args) == 2:
-            kernel.unlink()
     else:
         sys.exit(77)
     sys.exit(0)
@@ -158,7 +168,7 @@ elif args[0] == 'is-enabled':
     print('enabled' if service['enabled'] else 'disabled')
     sys.exit(0 if service['enabled'] else 1)
 elif args[0] == 'daemon-reload':
-    pass
+    sys.exit(int(env.get('PTD_TEST_DAEMON_RELOAD_RC', '0')))
 elif args[0] in ('stop', 'disable'):
     if args[0] == 'disable':
         service['enabled'] = False
@@ -174,6 +184,7 @@ elif args[0] == 'restart':
              if value['max_ips'] or value.get('max_connections', 0)}
     if not ports or not unit.is_file():
         sys.exit(77)
+    Path(env['PTD_TEST_RESTARTED_UNIT']).write_bytes(unit.read_bytes())
     rules = [
         {'table': {'family': 'inet', 'name': table, 'comment': owner}},
         {'chain': {'name': 'guard_input', 'type': 'filter', 'hook': 'input',
@@ -353,6 +364,224 @@ else:
         self.run_entry(keys='1\n8443\n2\n20\n\n0\n')
         self.assertEqual(json.loads(self.manager.read_text()), {'enabled': True, 'active': True})
         self.assertIn('IP_GUARD_STATUS=OK PORTS=1', self.run_entry('--self-check').stdout)
+
+    def unit_text(self, description=DESCRIPTION, restart='on-failure', marked=True):
+        installed = self.env['PTD_IP_GUARD_SCRIPT_PATH']
+        return ((UNIT_MARKER + '\n' if marked else '') + '[Unit]\n'
+                f'Description={description}\nAfter=network-online.target\n'
+                '[Service]\nType=simple\n'
+                f'ExecStart={installed} --run\nExecStopPost=-{installed} --fail-open\n'
+                f'Restart={restart}\nRestartSec=5\nEnvironment=PTD_SYNTHETIC=1\n'
+                '[Install]\nWantedBy=multi-user.target\n')
+
+    def old_guard_owns_unit(self):
+        # Run the complete original script, rather than emulating its checker.
+        original = subprocess.run(['git', 'show', '5604fc7:port-ip-guard.sh'], cwd=ROOT,
+                                  capture_output=True, check=True).stdout
+        path = self.root / 'guard-2.4.0.sh'
+        path.write_bytes(original)
+        result = subprocess.run(['bash', '-c', 'set -euo pipefail; source "$1"; service_file_is_owned',
+                                 '--', str(path)], env=self.env, pass_fds=(self.fd,),
+                                text=True, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def assert_current_unit(self):
+        text = self.unit.read_text()
+        self.assertIn(UNIT_MARKER + '\n', text)
+        self.assertIn('Description=' + DESCRIPTION + '\n', text)
+        self.assertIn('Restart=on-failure\n', text)
+        installed = self.env['PTD_IP_GUARD_SCRIPT_PATH']
+        self.assertIn(f'ExecStart={installed} --run\n', text)
+        self.assertIn(f'ExecStopPost=-{installed} --fail-open\n', text)
+        self.old_guard_owns_unit()
+
+    def test_install_unit_is_downgrade_compatible(self):
+        self.write_config({PORT: {'max_ips': 2, 'max_connections': 20, 'idle_timeout': 300}})
+        self.run_entry('--apply')
+        # Capture what systemd received before readiness self-check can refresh it.
+        self.assertIn('Description=' + DESCRIPTION + '\n', self.restarted_unit.read_text())
+        self.assert_current_unit()
+
+    def test_empty_policy_idle_unit_is_current_after_apply(self):
+        self.configured()
+        self.write_config()
+        self.unit.write_text(self.unit_text(DESCRIPTION + ' (experimental)', 'always', marked=False))
+        self.run_entry('--apply-if-configured')
+        self.assertEqual(json.loads(self.manager.read_text()), {'enabled': False, 'active': False})
+        self.assertFalse(self.kernel.exists())
+        self.assertNotIn(('guard-systemctl', 'restart'), self.operations())
+        self.assert_current_unit()
+
+    def test_apply_recognizes_both_unmarked_owned_descriptions(self):
+        self.configured()
+        for description, restart in ((DESCRIPTION + ' (experimental)', 'always'),
+                                     (DESCRIPTION, 'on-failure')):
+            with self.subTest(description=description):
+                self.unit.write_text(self.unit_text(description, restart, marked=False))
+                self.run_entry('--apply')
+                self.assert_current_unit()
+
+    def ready_for_self_check(self):
+        self.configured()
+        self.config_dir.chmod(0o700)
+        subprocess.run([str(self.bin / 'guard-systemctl'), 'restart',
+                        self.env['PTD_IP_GUARD_SERVICE_NAME']], env=self.env, check=True,
+                       pass_fds=(self.fd,), capture_output=True)
+        self.calls.write_text('')
+
+    def test_self_check_refreshes_owned_unit_once_without_restart(self):
+        self.ready_for_self_check()
+        self.unit.write_text(self.unit_text(DESCRIPTION + ' (experimental)', 'always'))
+        self.unit.chmod(0o640)
+        original = self.unit.read_text()
+        before_config = (self.config.read_bytes(), self.config.stat().st_mtime_ns)
+        self.run_entry('--self-check')
+        expected = original.replace('Description=' + DESCRIPTION + ' (experimental)',
+                                    'Description=' + DESCRIPTION).replace('Restart=always',
+                                                                          'Restart=on-failure')
+        self.assertEqual(self.unit.read_text(), expected)
+        self.assertEqual(self.unit.stat().st_mode & 0o777, 0o640)
+        self.assertEqual((self.config.read_bytes(), self.config.stat().st_mtime_ns), before_config)
+        self.assertEqual(self.operations().count(('guard-systemctl', 'daemon-reload')), 1)
+        for action in ('enable', 'restart', 'stop', 'disable'):
+            self.assertNotIn(('guard-systemctl', action), self.operations())
+        self.assert_current_unit()
+        snapshot = (self.unit.read_bytes(), self.unit.stat().st_mtime_ns)
+        self.calls.write_text('')
+        self.run_entry('--self-check')
+        self.assertEqual((self.unit.read_bytes(), self.unit.stat().st_mtime_ns), snapshot)
+        self.assertNotIn(('guard-systemctl', 'daemon-reload'), self.operations())
+
+    def test_self_check_does_not_refresh_foreign_units(self):
+        self.ready_for_self_check()
+        variants = (self.unit_text('Synthetic foreign service', 'always', marked=False),
+                    self.unit_text().replace('Type=simple', 'Type=forking').replace(UNIT_MARKER + '\n', ''),
+                    self.unit_text().replace(' --run\n', ' --wrong\n'),
+                    self.unit_text().replace(' --fail-open\n', ' --wrong\n'))
+        for unit in variants:
+            with self.subTest(unit=unit):
+                self.unit.write_text(unit)
+                self.calls.write_text('')
+                before = self.snapshot()
+                self.run_entry('--self-check', good=False)
+                self.assertEqual(self.snapshot(), before)
+                self.assertNotIn(('guard-systemctl', 'daemon-reload'), self.operations())
+
+    def test_failed_unit_reload_restores_old_unit_and_reports_failure(self):
+        self.ready_for_self_check()
+        self.unit.write_text(self.unit_text(DESCRIPTION + ' (experimental)', 'always'))
+        before = (self.unit.read_bytes(), self.unit.stat().st_mode, self.unit.stat().st_mtime_ns)
+        self.env['PTD_TEST_DAEMON_RELOAD_RC'] = '19'
+        self.run_entry('--self-check', good=False)
+        self.assertEqual((self.unit.read_bytes(), self.unit.stat().st_mode,
+                          self.unit.stat().st_mtime_ns), before)
+        for action in ('enable', 'restart', 'stop', 'disable'):
+            self.assertNotIn(('guard-systemctl', action), self.operations())
+
+    def test_generated_unit_stops_restarting_after_empty_run(self):
+        self.write_config({PORT: {'max_ips': 2}})
+        self.run_entry('--apply')
+        self.write_config()
+        result = self.run_entry('--run')
+        self.assertEqual(result.returncode, 0)
+        for unit in (self.restarted_unit, self.unit):
+            restart_lines = [row for row in unit.read_text().splitlines() if row.startswith('Restart=')]
+            self.assertEqual(restart_lines, ['Restart=on-failure'])
+
+    def test_empty_policy_run_exits_successfully_without_worker(self):
+        self.write_config()
+        result = self.run_entry('--run')
+        self.assertEqual(result.returncode, 0)
+        self.assertNotIn('IP Guard 已启动', result.stdout)
+        self.assertFalse(self.state.exists())
+        self.assertFalse(self.kernel.exists())
+        events = [json.loads(row)['event'] for row in self.log.read_text().splitlines()]
+        self.assertEqual(events.count('startup_requested'), 1)
+        self.assertFalse(any(action in ('enable', 'restart') for _, action in self.operations()))
+
+    def daemon_result(self, stop_requested):
+        self.configured()
+        worker = self.root / 'test-worker.py'
+        worker.write_text('''import json, os, signal, sys, time
+from pathlib import Path
+
+parent = os.getppid()
+
+
+def finish(signum, _frame):
+    sys.exit(0 if signum == signal.SIGTERM else 23)
+
+
+signal.signal(signal.SIGTERM, finish)
+signal.signal(signal.SIGUSR1, finish)
+state = Path(sys.argv[4])
+state.write_text(json.dumps({'owner': 'port-traffic-dog-ip-guard:v2',
+                            'pid': os.getpid(), 'queue': int(sys.argv[3])}))
+while parent > 1 and os.getppid() == parent:
+    time.sleep(0.05)
+''')
+        self.env['PTD_TEST_WORKER'] = str(worker)
+        self.command('python3', f'''if [ "$1" = -c ] && [[ "$2" == *'libnetfilter_queue.so.1'* ]]; then
+    exit 0
+fi
+if [ "$1" = - ] && [ "$#" -eq 6 ]; then
+    exec "{sys.executable}" "$PTD_TEST_WORKER" "$@"
+fi
+exec "{sys.executable}" "$@"
+''')
+        wait_pid = self.root / 'sleep.pid'
+        self.env['PTD_TEST_WAIT_PID'] = str(wait_pid)
+        real_sleep = shutil.which('sleep')
+        self.command('sleep', f'''if [ "$1" = 0.2 ]; then
+    printf '%s\\n' "$$" > "$PTD_TEST_WAIT_PID"
+    exec "{real_sleep}" 1
+fi
+exec "{real_sleep}" "$@"
+''')
+        with subprocess.Popen(['bash', str(GUARD), '--run'], stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                              env=self.env, pass_fds=(self.fd,)) as process:
+            try:
+                deadline = time.monotonic() + 5
+                sleeper = None
+                while process.poll() is None and time.monotonic() < deadline:
+                    if wait_pid.exists():
+                        raw = wait_pid.read_text().strip()
+                        if raw:
+                            sleeper = int(raw)
+                            break
+                    time.sleep(0.01)
+                self.assertIsNotNone(sleeper, 'daemon did not reach its running wait')
+                worker_pid = json.loads(self.state.read_text())['pid']
+                if stop_requested:
+                    # The service manager signals both the supervisor and its
+                    # foreground wait. Signal only the observed test PIDs.
+                    process.terminate()
+                    os.kill(sleeper, signal.SIGTERM)
+                else:
+                    os.kill(worker_pid, signal.SIGUSR1)
+                stdout, stderr = process.communicate(timeout=5)
+            finally:
+                if process.poll() is None:
+                    process.terminate()
+                    try:
+                        process.communicate(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.communicate(timeout=3)
+        self.assertIn('IP Guard 已启动', stdout)
+        self.assertFalse(self.state.exists())
+        self.assertFalse(self.kernel.exists())
+        return process.returncode, stderr
+
+    def test_term_during_running_wait_exits_successfully(self):
+        code, stderr = self.daemon_result(stop_requested=True)
+        self.assertEqual(code, 0, stderr)
+
+    def test_unexpected_worker_exit_still_fails(self):
+        code, stderr = self.daemon_result(stop_requested=False)
+        self.assertEqual(code, 1, stderr)
+        self.assertIn('准入引擎意外退出', stderr)
 
 
 if __name__ == '__main__':
