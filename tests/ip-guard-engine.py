@@ -116,6 +116,53 @@ class Limits(unittest.TestCase):
         outgoing = text.replace('src=192.0.2.2 dst=192.0.2.1', 'src=192.0.2.1 dst=192.0.2.2').replace('src=192.0.2.1 dst=192.0.2.2 sport=8443', 'src=192.0.2.2 dst=192.0.2.1 sport=8443')
         self.assertEqual(engine['conntrack_records'](outgoing, {'192.0.2.1'}), [])
 
+    def test_rejected_syn_is_not_adopted_from_conntrack(self):
+        source, destination, sport, port = '192.0.2.3', '192.0.2.1', 40001, 443
+        header = struct.pack('!BBHHHBBH4s4s', 69, 0, 40, 0, 0, 64, 6, 0,
+                             socket.inet_pton(socket.AF_INET, source),
+                             socket.inet_pton(socket.AF_INET, destination))
+        tcp = struct.pack('!HHIIBBHHH', sport, port, 0, 0, 80, 2, 65535, 0, 0)
+        incoming = engine['syn_key'](header + tcp)
+        self.assertEqual(incoming, key(source, sport))
+        active = 'ESTAB 0 0 192.0.2.1:443 192.0.2.2:40000'
+        pending = (
+            'ipv4 2 tcp 6 120 SYN_SENT src=192.0.2.3 dst=192.0.2.1 '
+            'sport=40001 dport=443 [UNREPLIED] src=192.0.2.1 dst=192.0.2.3 '
+            'sport=443 dport=40001 mark=0 use=1'
+        )
+        self.assertEqual(engine['conntrack_records'](pending, {source, destination}),
+                         [(incoming, 'SYN_SENT')])
+        for ips, connections in ((1, 0), (0, 1)):
+            for conntrack in ('', pending):
+                with self.subTest(ips=ips, connections=connections, snapshot_has_pending=bool(conntrack)):
+                    model = self.model(ips=ips, connections=connections)
+                    model.reconcile(engine['socket_records'](active))
+                    self.assertFalse(model.admit(incoming))
+                    model.reconcile(engine['conntrack_records'](conntrack, {source, destination}) +
+                                    engine['socket_records'](active))
+                    allowed = model.admit(incoming)
+                    status = model.status()['443']
+                    self.assertEqual((allowed, status['online_ips'], status['connections'], status['rejected']),
+                                     (False, 1, 1, 2))
+                    self.assertTrue(model.admit(key()))
+
+    def test_snapshot_preserves_admitted_syn_and_server_handshake(self):
+        for origin in ('admitted', 'conntrack', 'socket'):
+            with self.subTest(origin=origin):
+                model = self.model(connections=1)
+                if origin == 'admitted':
+                    self.assertTrue(model.admit(key()))
+                state = 'SYN_RECV' if origin == 'conntrack' else 'SYN_SENT'
+                text = (f'tcp 6 120 {state} src=192.0.2.2 dst=192.0.2.1 sport=40000 dport=443 '
+                        'src=192.0.2.1 dst=192.0.2.2 sport=443 dport=40000')
+                records = engine['conntrack_records'](text, {'192.0.2.1'})
+                if origin == 'socket':
+                    records += engine['socket_records']('SYN-RECV 0 0 192.0.2.1:443 192.0.2.2:40000')
+                model.reconcile(records)
+                self.assertEqual(model.status()['443']['connections'], 1)
+                self.assertTrue(model.admit(key()))
+                self.assertFalse(model.admit(key(sport=40001)))
+
     def test_packet_parser_ipv4_ipv6_and_extension(self):
         tcp = struct.pack('!HHIIBBHHH', 40000, 443, 0, 0, 80, 2, 65535, 0, 0)
         ipv4 = struct.pack('!BBHHHBBH4s4s', 69, 0, 40, 0, 0, 64, 6, 0, socket.inet_pton(socket.AF_INET, '192.0.2.2'), socket.inet_pton(socket.AF_INET, '192.0.2.1'))

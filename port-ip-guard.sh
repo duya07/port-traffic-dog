@@ -714,6 +714,11 @@ class Admission:
         for key, state in records:
             if key[0] not in self.policies:
                 continue
+            # A local SYN can enter conntrack before the protected INPUT hook.
+            # Keep admitted SYNs and server-side handshakes, but do not infer
+            # admission from a new, send-only conntrack entry.
+            if state == 'SYN_SENT' and key not in self.flows:
+                continue
             if state in ('TIME_WAIT', 'CLOSE'):
                 ended.add(key)
             else:
