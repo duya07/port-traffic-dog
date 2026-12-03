@@ -223,13 +223,15 @@ telegram_api_base() {
 }
 
 telegram_send_to() {
-    local text="$1" chat="$2" token base url resp rc attempt=0 masked
+    local text="$1" chat="$2" token base url resp rc attempt=0 masked token_preview='***'
     TELEGRAM_DELIVERY_CHAT=$chat
     token=$(cfg '.notifications.telegram.bot_token // ""')
     if [ -z "$token" ] || [ -z "$chat" ]; then log_notification "Telegram 配置不完整"; return 1; fi
     base=$(telegram_api_base) || { log_notification "Telegram 自定义线路无效（必须是 https://，http 仅限本机回环）"; return 1; }
-    if [[ "$base" =~ /bot$ ]]; then url="${base}${token}/sendMessage"; else url="${base}/bot${token}/sendMessage"; fi
-    masked="${url//$token/${token:0:6}***}"
+    [[ "$base" == */bot ]] || base+='/bot'
+    url="${base}${token}/sendMessage"
+    if [ "${#token}" -gt 6 ]; then token_preview="${token:0:6}***"; fi
+    masked="${base}${token_preview}/sendMessage"
     text=$(printf '%s\n' "$text" | truncate_lines_bytes 3900)
     while [ "$attempt" -le "$NOTIFY_RETRIES" ]; do
         rc=0
@@ -250,6 +252,8 @@ telegram_send_to() {
             attempt=$((attempt + 1))
             continue
         fi
+        # curl 或接口错误也可能回显原 URL。
+        resp=${resp//"$token"/"$token_preview"}
         log_notification "Telegram 发送失败（接收者 $(telegram_mask_chat_id "$chat")，curl=$rc，$masked）：$(tr '\n' ' ' <<< "$resp" | cut -c1-200)"
         attempt=$((attempt + 1))
         [ "$attempt" -le "$NOTIFY_RETRIES" ] && sleep 2

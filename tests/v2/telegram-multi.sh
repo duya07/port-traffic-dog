@@ -3,7 +3,7 @@
 # shellcheck disable=SC1090,SC2317
 set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-CASES="validation cli menu status-many quota-partial legacy-first-tick legacy-post add-receiver delete-receiver migration single-compat storage concurrency atomic-failure seed-read-failure selfcheck"
+CASES="validation cli menu status-many quota-partial legacy-first-tick legacy-post add-receiver delete-receiver migration single-compat storage concurrency atomic-failure seed-read-failure selfcheck short-token"
 if [ "${1:-}" != --case ]; then
     failures=0
     for name in $CASES; do
@@ -321,5 +321,36 @@ case "$2" in
         setup_many
         self_check > "$T/selfcheck" 2>&1 || true
         grep -F '接收者 2 个' "$T/selfcheck" >/dev/null ;;
+    short-token)
+        # The mock echoes the URL on failure, as curl's diagnostics can do.
+        curl() {
+            local route
+            IFS= read -r route || return 1
+            command cat >/dev/null
+            [ "$route" = "url = \"$expected_url\"" ] || return 1
+            if [ "$reject" = true ]; then
+                jq -cn --arg url "$expected_url" '{ok:false,description:("synthetic transport failure: "+$url)}'
+            else
+                echo '{"ok":true}'
+            fi
+        }
+        for token in 'z' 'sKey5' 'uKey06' 'longQ7x'; do
+            config_update '.notifications.telegram.bot_token=$token' --arg token "$token"
+            expected_url="https://example.invalid/telegram/bot${token}/sendMessage"
+            : > "$NOTIFY_LOG_FILE"
+            reject=false
+            telegram_send 'synthetic message'
+            reject=true
+            if telegram_send 'synthetic message'; then exit 1; fi
+            if grep -Fq "/bot${token}/sendMessage" "$NOTIFY_LOG_FILE"; then
+                printf '日志留有完整合成 token（长度 %s）\n' "${#token}" >&2
+                exit 1
+            fi
+            prefix=''
+            if [ "${#token}" -gt 6 ]; then prefix=${token:0:6}; fi
+            grep -Fq "/bot${prefix}***/sendMessage" "$NOTIFY_LOG_FILE"
+            grep -Fq 'Telegram 发送成功' "$NOTIFY_LOG_FILE"
+            grep -Fq 'Telegram 发送失败' "$NOTIFY_LOG_FILE"
+        done ;;
     *) exit 2 ;;
 esac
