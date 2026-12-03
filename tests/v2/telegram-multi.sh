@@ -3,7 +3,7 @@
 # shellcheck disable=SC1090,SC2317
 set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-CASES="validation cli menu status-many quota-partial legacy-first-tick legacy-post add-receiver delete-receiver migration single-compat storage concurrency atomic-failure seed-read-failure selfcheck short-token"
+CASES="validation cli menu status-many quota-partial legacy-first-tick legacy-post add-receiver delete-receiver migration migration-nonfirst single-compat storage concurrency atomic-failure seed-read-failure selfcheck short-token"
 if [ "${1:-}" != --case ]; then
     failures=0
     for name in $CASES; do
@@ -266,6 +266,19 @@ case "$2" in
         before=$(wc -l < "$T/sent.jsonl")
         quota_alerts_tick
         [ "$before" -eq "$(wc -l < "$T/sent.jsonl")" ] ;;
+    migration-nonfirst)
+        setup_many
+        echo -100009 > "$T/migrate--100002"
+        quota_alerts_tick
+        assert_ids '["-100001","-100009"]'
+        jq -e '.notifications.quota_alerts.state.m1.sent.telegram["80"] | keys == ["-100001","-100009"]' "$CONFIG_FILE" >/dev/null
+        jq -se 'map(.chat) == ["-100001","-100002","-100009"]' "$T/attempts.jsonl" >/dev/null
+        jq -se 'map(.chat) == ["-100001","-100009"]' "$T/sent.jsonl" >/dev/null
+        quota_alerts_tick
+        [ "$(wc -l < "$T/attempts.jsonl")" -eq 3 ]
+        send_status_report telegram
+        assert_ids '["-100001","-100009"]'
+        jq -se '[.[] | select(.level == "") | .chat] == ["-100001","-100009"]' "$T/sent.jsonl" >/dev/null ;;
     single-compat)
         source_script="$T/old.sh"
         git -C "$ROOT" show 816d03f:port-traffic-dog.sh > "$source_script"
