@@ -1191,7 +1191,7 @@ refresh_service_unit() (
 install_service() {
     local service_dir temp_service load_state
     command_exists "$SYSTEMCTL" || {
-        echo "系统没有 systemd，无法持久运行该测试功能。" >&2
+        echo "系统没有 systemd，无法持续运行 IP Guard。" >&2
         return 1
     }
     service_dir=$(dirname "$SERVICE_FILE")
@@ -1570,7 +1570,7 @@ uninstall_feature() (
     local assume_yes="${1:-false}"
     if [ "$assume_yes" != "true" ]; then
         local confirm
-        read -r -p "确认删除 IP 上限测试功能及其配置? [y/N]: " confirm || return 0
+        read -r -p "确认卸载 IP Guard 并删除其配置？[y/N]: " confirm || return 0
         [[ "$confirm" =~ ^[Yy]$ ]] || return 0
     fi
     if ! command_exists nft || ! command_exists jq; then
@@ -1595,7 +1595,7 @@ uninstall_feature() (
     if systemd_runtime_available && ! "$SYSTEMCTL" daemon-reload >/dev/null 2>&1; then
         echo "警告：组件已停止、解封并删除，但 systemd daemon-reload 失败；请稍后手动执行 systemctl daemon-reload。" >&2
     fi
-    echo "IP 上限测试功能已卸载。"
+    echo "IP Guard 已卸载。"
 )
 
 guard_ui_columns() {

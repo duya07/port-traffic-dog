@@ -308,6 +308,14 @@ else:
         self.assertEqual(json.loads(self.config.read_text())['ports'][PORT]['max_connections'], 20)
         self.assertIn(('guard-systemctl', 'restart'), self.operations())
 
+    def test_missing_systemctl_names_ip_guard(self):
+        self.write_config({PORT: {'max_ips': 2}})
+        self.env['PTD_IP_GUARD_SYSTEMCTL'] = 'ptd-test-missing-systemctl'
+        result = self.run_entry('--apply', good=False)
+        self.assertIn('系统没有 systemd，无法持续运行 IP Guard。', result.stderr)
+        self.assertNotIn('测试功能', result.stderr)
+        self.assertFalse(self.unit.exists())
+
     def test_uninstall_cleans_only_guard_and_dog_menu_12_reinstalls(self):
         self.configured()
         self.log.parent.mkdir()
@@ -320,7 +328,9 @@ else:
         other_log = self.log.parent / 'traffic.log'
         other_log.write_text('synthetic Dog log\n')
         originals = {item: (item.read_bytes(), item.stat().st_mtime_ns) for item in (dog_config, other_log)}
-        self.run_entry('--uninstall', '--yes', script=self.installed)
+        result = self.run_entry('--uninstall', '--yes', script=self.installed)
+        self.assertIn('IP Guard 已卸载。', result.stdout)
+        self.assertNotIn('测试功能', result.stdout)
         for path in (self.config, self.state, self.lock, self.installed, self.unit, self.kernel, *extras):
             self.assertFalse(path.exists(), path)
         self.assertEqual(json.loads(self.manager.read_text()), {'enabled': False, 'active': False})

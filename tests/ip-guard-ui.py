@@ -67,7 +67,7 @@ class GuardUI(unittest.TestCase):
         self.base.state.write_text(json.dumps(self.data))
 
     def render(self, columns=80, keys='0\n', no_color='', term='xterm-256color', eof=False,
-               script=namespace['GUARD']):
+               script=namespace['GUARD'], args=()):
         master, slave = pty.openpty()
         process = None
         try:
@@ -77,7 +77,7 @@ class GuardUI(unittest.TestCase):
             termios.tcsetattr(slave, termios.TCSANOW, attrs)
             env = dict(self.base.env, NO_COLOR=no_color, TERM=term)
             env.pop('COLUMNS', None)
-            process = subprocess.Popen(['bash', str(script)], stdin=slave, stdout=slave,
+            process = subprocess.Popen(['bash', str(script), *args], stdin=slave, stdout=slave,
                                        stderr=slave, env=env, pass_fds=(self.base.fd,))
             os.close(slave)
             slave = -1
@@ -141,6 +141,14 @@ class GuardUI(unittest.TestCase):
                 else:
                     self.assertNotRegex(text, r'1\. .*4\. ')
         self.assertEqual(before, self.base.snapshot())
+
+    def test_uninstall_confirmation_names_ip_guard(self):
+        self.configured()
+        before = self.base.snapshot()
+        output = self.render(keys='n\n', no_color='1', args=('--uninstall',))
+        self.assertIn('确认卸载 IP Guard 并删除其配置？[y/N]', output)
+        self.assertNotIn('测试功能', output)
+        self.assertEqual(self.base.snapshot(), before)
 
     def test_title_matches_dog_at_all_widths(self):
         title = '在线 IP / 并发连接限制'
