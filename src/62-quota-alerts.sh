@@ -16,17 +16,18 @@ quota_alert_events() {
     local only_id="${1:-}" only_channel="${2:-}" only_level="${3:-}" only_recipient="${4:-}" all_reached="${5:-false}" recipients="${6:-null}"
     local options monitors values today monitor limit bytes percent
     # 已开启但凭据为空的渠道按未配置处理：不认领、不计失败，避免每轮定时任务重试；自检单独报错。
-    options=$(jq -c "$TELEGRAM_IDS_JQ"'
+    options=$(jq -c "$TELEGRAM_IDS_JQ$WEBHOOK_URL_JQ"'
         . as $root | (.notifications // {}) as $n |
         def ready: if . == "telegram"
             then (($n.telegram.bot_token // "") | tostring | length > 0) and ($root | telegram_ids | length > 0)
-            else (($n.wecom.webhook_url // "") | tostring | length > 0) end;
+            else . as $channel | $n[$channel].webhook_url | webhook_url_ok($channel) end;
         {enabled: ($all or $n.quota_alerts.enabled != false),
          channels: (if $all then ["telegram"] else
-             ["telegram", "wecom"] | map(select(($c == "" or . == $c) and $n[.].enabled == true and ready)) end),
+             $channels | split(" ") | map(select(($c == "" or . == $c) and $n[.].enabled == true and ready)) end),
          recipients: (if $ids == null then telegram_ids else $ids end),
          thresholds: (($n.quota_alerts.thresholds // [80,90]) | sort | map(select($t == "" or tostring == $t)))}' \
-        --arg c "$only_channel" --arg t "$only_level" --argjson all "$all_reached" --argjson ids "$recipients" "$CONFIG_FILE") || return 1
+        --arg c "$only_channel" --arg t "$only_level" --arg channels "${NOTIFICATION_CHANNELS[*]}" \
+        --argjson all "$all_reached" --argjson ids "$recipients" "$CONFIG_FILE") || return 1
     jq -e '.enabled and (.channels | length > 0) and (.thresholds | length > 0)' <<< "$options" >/dev/null || return 0
     today=$(get_current_date) || return 1
     monitors=$(jq -c --arg id "$only_id" --arg today "$today" '
@@ -106,8 +107,11 @@ quota_alerts_tick() {
             path=$(jq -cn --arg id "$id" --arg level "$level" --arg chat "$TELEGRAM_DELIVERY_CHAT" \
                 '["notifications","quota_alerts","state",$id,"sent","telegram",$level,$chat]') || return 1
         else
-            wecom_send "$report" || rc=1
-            path=$(jq -cn --arg id "$id" --arg level "$level" '["notifications","quota_alerts","state",$id,"sent","wecom",$level]') || return 1
+            local severity=warning
+            [ "$level" -lt 90 ] || severity=critical
+            webhook_send "$channel" "$report" quota_warning "$severity" "配额提前告警 ${level}%" || rc=1
+            path=$(jq -cn --arg id "$id" --arg c "$channel" --arg level "$level" \
+                '["notifications","quota_alerts","state",$id,"sent",$c,$level]') || return 1
         fi
         if [ "$rc" -ne 0 ]; then
             failed=1

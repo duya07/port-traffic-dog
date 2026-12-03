@@ -85,7 +85,7 @@ curl() {
         arg="$1"; shift
         case "$arg" in
             --data-urlencode) case "$1" in text=*) text="${1#text=}" ;; esac; shift ;;
-            -d) text=$(jq -er '.text.content' <<< "$1") || return 1; shift ;;
+            --data-binary) text=$(jq -er '.text.content' "${1#@}") || return 1; shift ;;
         esac
     done
     threshold=$(sed -nE 's/^配额提前告警：已达 ([0-9]+)%$/\1/p' <<< "$text")
@@ -104,7 +104,7 @@ curl() {
     fi
     [ ! -f "$T/fail-$channel" ] || return 1
     printf '%s %s\n' "$channel" "$threshold" >> "$T/sent"
-    if [ "$channel" = telegram ]; then echo '{"ok":true}'; else echo '{"errcode":0}'; fi
+    if [ "$channel" = telegram ]; then echo '{"ok":true}'; else printf '{"errcode":0}\n200'; fi
 }
 export -f nft crontab ip tc systemctl service rc-service rc-update cron crond pgrep modprobe hostname sleep date curl
 
@@ -135,7 +135,7 @@ curl() {
             --data-urlencode)
                 case "$1" in chat_id=*) chat=${1#chat_id=} ;; text=*) text=${1#text=} ;; esac
                 shift ;;
-            -d) text=$(jq -er '.text.content' <<< "$1") || return 1; shift ;;
+            --data-binary) text=$(jq -er '.text.content' "${1#@}") || return 1; shift ;;
         esac
     done
     [ "$channel" != wecom ] || chat=wecom
@@ -162,7 +162,7 @@ curl() {
     fi
     if [ -f "$T/fail-$chat" ]; then echo '{"ok":false,"description":"synthetic failure"}'; return 0; fi
     jq -cn --arg c "$chat" --arg t "$text" --arg l "$level" '{chat:$c,text:$t,level:$l}' >> "$T/sent.jsonl"
-    if [ "$channel" = telegram ]; then echo '{"ok":true}'; else echo '{"errcode":0}'; fi
+    if [ "$channel" = telegram ]; then echo '{"ok":true}'; else printf '{"errcode":0}\n200'; fi
 }
 export -f curl
 : > "$T/attempts.jsonl"

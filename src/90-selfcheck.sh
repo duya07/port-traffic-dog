@@ -96,7 +96,7 @@ self_check() {
     fi
 
     echo "[通知]"
-    for c in telegram wecom; do
+    for c in "${NOTIFICATION_CHANNELS[@]}"; do
         channel_enabled "$c" || continue
         if [ "$c" = telegram ]; then
             tg_ids=$(telegram_chat_ids_json) || tg_ids='[]'
@@ -111,10 +111,16 @@ self_check() {
             fi
             telegram_api_base >/dev/null || sc_err "Telegram 自定义线路无效"
         else
-            [ -n "$(cfg '.notifications.wecom.webhook_url // ""')" ] && sc_ok "企业微信已配置" || sc_err "企业微信已开启但未设置 Webhook"
+            local channel_name
+            channel_name=$(notification_channel_name "$c")
+            if webhook_has_url "$c"; then
+                sc_ok "$channel_name 已配置"
+            else
+                sc_err "${channel_name}已开启但未设置 Webhook 或地址无效"
+            fi
         fi
     done
-    if has_monitors && { channel_status_enabled telegram || channel_status_enabled wecom; }; then
+    if has_monitors && any_channel_status_enabled; then
         if ! has_notify_monitors; then
             sc_warn "所有监控项均已关闭推送，定时报告不会发送（通知管理 → 选择推送的监控项）"
         elif [ "$(notify_monitor_ids | grep -c .)" -lt "$(monitor_ids | grep -c .)" ]; then

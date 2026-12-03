@@ -13,6 +13,9 @@ ${SCRIPT_NAME} v${SCRIPT_VERSION}
                                   网卡每月重置日 1-31，日记录保存 31-3650 天
                                   保存天数同时用于监控项日统计
       dog telegram --chat-ids 'ID1,ID2'   设置最多 10 个接收者（逗号或空格分隔）
+      dog notify <feishu|wecom> [--url -] [--enable|--disable]
+          飞书另支持 --secret - 和 --keyword 词。凭据从标准输入逐行读取。
+      dog notify test <feishu|wecom>     发送测试消息
       dog add <端口> [--remark R]  添加监控项；"80,443" 为一项，"80;443" 为两项，"8000-8010" 为端口段
       dog edit <ID|端口> [选项]    修改监控项：
           --add P,P   --del P,P   --set P,P        增加 / 删除 / 整组替换端口（流量连续）
@@ -168,6 +171,7 @@ main() {
         --logs) show_operation_logs; return ;;   # 只读，不创建配置目录
         machine) shift; cli_machine "$@"; return ;;
         telegram) shift; cli_telegram "$@"; return ;;
+        notify) shift; cli_webhook_notify "$@"; return ;;
         status)
             if [ "${2:-}" = --json ]; then
                 [ "$#" -eq 2 ] || { printf 'status --json 不接受其他参数\n' >&2; return 2; }

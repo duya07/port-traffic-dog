@@ -160,7 +160,11 @@ The `machine` object in `dog status --json` equals `dog machine --json`. `period
 
 ## 6) Notifications
 
-Menu 9 configures Telegram (official or a custom HTTPS endpoint; HTTP only on loopback) and WeCom (企业微信) webhooks, with a push interval. Status reports match `dog status`. If the nft table or counters are missing, it sends "traffic read failed, run dog --repair" instead of an empty report.
+Use menu 9 to configure Telegram, WeCom and Feishu. Each channel has its own report setting and interval. Telegram can use the official API or a custom HTTPS endpoint. Plain HTTP is allowed on loopback. Notifications reuse the `dog status` report text. If the nft table or counters are missing, Dog sends a warning with repair instructions.
+
+Set up Feishu in menu 9 → 6, with an optional signing secret and keyword. Feishu and WeCom require HTTPS. For CLI setup, run `dog notify feishu --url - --secret - --keyword Notice --enable` or `dog notify wecom --url - --enable`. Each `-` reads one line from standard input in option order, with hidden input on a terminal. Use `--disable` to turn a channel off or `dog notify test <feishu|wecom>` to send a test message. Self-check reports enabled channels that are missing a valid URL.
+
+Feishu and WeCom allow up to 10 seconds per delivery and require HTTP success and a platform acknowledgement. The next scheduled run retries a failed quota warning. Feishu requests are limited to 20,000 bytes and WeCom text to 2,048 bytes. The export archive and the configuration inside are both mode `0600` and contain complete notification credentials. Keep the archive private.
 
 Per-monitor switches (2.1): in menu 9, "select monitors to report", toggle by number (several at once; `a` for all, `n` for none), or run `dog edit m2 --notify off`. A disabled monitor is left out of reports, the monitor count and the cycle total; its missing counters do not trigger alerts either. If every monitor is disabled nothing is sent (no empty report); `notification.log` records "status report not sent". A monitor split off inherits the switch; a merge keeps the target's setting. The field is `.monitors.<id>.notify` (default true); 2.0.0 ignores it, which means all monitors are reported after a downgrade.
 

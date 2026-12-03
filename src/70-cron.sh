@@ -60,7 +60,7 @@ desired_dog_cron_lines() {
     exe=$(get_script_exec_path)
     printf '* * * * * %s --tick >/dev/null 2>&1  %s tick\n' "$exe" "$DOG_CRON_TAG"
     printf '@reboot %s --boot >/dev/null 2>&1  %s boot\n' "$exe" "$DOG_CRON_TAG"
-    for c in telegram wecom; do
+    for c in "${NOTIFICATION_CHANNELS[@]}"; do
         channel_status_enabled "$c" || continue
         expr=$(notification_interval_cron_expression "$(cfg ".notifications.${c}.status_notifications.interval // \"1h\"")") || continue
         printf '%s %s --send-status %s >/dev/null 2>&1  %s %s\n' "$expr" "$exe" "$c" "$DOG_CRON_TAG" "$c"

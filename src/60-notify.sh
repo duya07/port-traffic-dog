@@ -1,4 +1,4 @@
-# ── 状态报告与通知（Telegram / 企业微信，已内置，不再下载外部模块） ──
+# ── 状态报告与通知菜单 ──────────────────────────────────────────────
 # 关键约束：读数失败时绝不发送“空报告”。要么发送完整报告，要么发送带原因的告警并返回非零。
 
 readonly NOTIFY_RETRIES=2
@@ -263,30 +263,6 @@ telegram_send_to() {
     return 1
 }
 
-# ── 企业微信 ──
-
-wecom_send() {
-    local text="$1" hook payload resp rc attempt=0
-    hook=$(cfg '.notifications.wecom.webhook_url // ""')
-    [ -n "$hook" ] || { log_notification "企业微信 Webhook 未配置"; return 1; }
-    [[ "$hook" =~ ^https:// ]] || { log_notification "企业微信 Webhook 必须使用 https://"; return 1; }
-    text=$(printf '%s\n' "$text" | truncate_lines_bytes 2000)
-    payload=$(jq -cn --arg c "$text" '{msgtype: "text", text: {content: $c}}')
-    while [ "$attempt" -le "$NOTIFY_RETRIES" ]; do
-        rc=0
-        resp=$(printf 'url = "%s"\n' "$hook" | curl -sS -K - --connect-timeout "$NOTIFY_CONNECT_TIMEOUT" \
-            --max-time "$NOTIFY_MAX_TIME" -H 'Content-Type: application/json' -d "$payload" 2>&1) || rc=$?
-        if [ "$rc" -eq 0 ] && jq -e '.errcode == 0' <<< "$resp" >/dev/null 2>&1; then
-            log_notification "企业微信发送成功"
-            return 0
-        fi
-        log_notification "企业微信发送失败（curl=$rc）：$(tr '\n' ' ' <<< "$resp" | cut -c1-200)"
-        attempt=$((attempt + 1))
-        [ "$attempt" -le "$NOTIFY_RETRIES" ] && sleep 2
-    done
-    return 1
-}
-
 channel_enabled() {
     local c="$1"
     [ "$(cfg ".notifications.${c}.enabled // false")" = "true" ]
@@ -294,7 +270,14 @@ channel_enabled() {
 
 channel_status_enabled() {
     local c="$1"
-    channel_enabled "$c" && [ "$(cfg ".notifications.${c}.status_notifications.enabled // false")" = "true" ]
+    channel_enabled "$c" && [ "$(cfg ".notifications.${c}.status_notifications.enabled // false")" = "true" ] || return 1
+    if webhook_channel "$c"; then webhook_has_url "$c"; else return 0; fi
+}
+
+any_channel_status_enabled() {
+    local channel
+    for channel in "${NOTIFICATION_CHANNELS[@]}"; do channel_status_enabled "$channel" && return 0; done
+    return 1
 }
 
 channel_server_name() {
@@ -304,10 +287,13 @@ channel_server_name() {
     echo "$n"
 }
 
-# 发送状态报告到指定通道（telegram|wecom）。返回码：0 成功或无需发送，1 发送失败，2 已发送读数告警。
+# 发送状态报告。返回码：0 成功或无需发送，1 发送失败，2 已发送读数告警。
 send_status_report() {
-    local channel="$1" report rc=0 send_rc=0
-    case "$channel" in telegram|wecom) ;; *) return 1 ;; esac
+    local channel="$1" report rc=0 send_rc=0 severity=info
+    if [ "$channel" != telegram ]; then
+        webhook_channel "$channel" || return 1
+        webhook_has_url "$channel" || return 0
+    fi
     has_monitors || return 0
     if ! has_notify_monitors; then
         # 不发空报告：所有监控项都关闭推送时只记日志，返回 0，cron 不报错。
@@ -316,10 +302,12 @@ send_status_report() {
     fi
     report=$(build_status_report "$(channel_server_name "$channel")") || rc=$?
     [ "$rc" -ne 3 ] || return 0
-    case "$channel" in
-        telegram) telegram_send "$report" || send_rc=1 ;;
-        wecom) wecom_send "$report" || send_rc=1 ;;
-    esac
+    if [ "$channel" = telegram ]; then
+        telegram_send "$report" || send_rc=1
+    else
+        [ "$rc" -eq 0 ] || severity=warning
+        webhook_send "$channel" "$report" status "$severity" '状态报告' || send_rc=1
+    fi
     if [ "$rc" -ne 0 ]; then
         if [ "$send_rc" -ne 0 ]; then
             log_notification "$channel 状态报告读数失败，告警发送失败"
@@ -447,7 +435,7 @@ menu_notify_monitors() {
         [ "$changes" != "{}" ] || continue
         if monitors_set_notify "$changes"; then
             echo -e "${GREEN}推送范围已更新：$(notify_scope_summary)${NC}"
-            if ! has_notify_monitors && { channel_status_enabled telegram || channel_status_enabled wecom; }; then
+            if ! has_notify_monitors && any_channel_status_enabled; then
                 echo -e "${YELLOW}所有监控项均已关闭推送，定时报告将不再发送（每次到点只在通知日志记一条）。${NC}"
             fi
         fi
@@ -455,8 +443,9 @@ menu_notify_monitors() {
 }
 
 manage_notification_channel() {
-    local c="$1" title choice v chat base interval rc ids
-    [ "$c" = telegram ] && title="Telegram" || title="企业微信"
+    local c="$1" title choice v chat base interval rc ids last=6 display action width address_width
+    title=$(notification_channel_name "$c")
+    [ "$c" != feishu ] || last=8
     while true; do
         ui_title "$title 通知"
         ui_kv "通道" "$(channel_enabled "$c" && echo 已开启 || echo 未开启)"
@@ -465,17 +454,34 @@ manage_notification_channel() {
         if [ "$c" = telegram ]; then
             ui_kv "API 线路" "$(telegram_route_label)"
             while IFS= read -r chat; do ui_kv "接收者" "$(telegram_mask_chat_id "$chat")"; done < <(telegram_chat_ids)
+        else
+            display='未设置有效地址'
+            if webhook_has_url "$c"; then display=$(webhook_mask_url "$(cfg ".notifications.${c}.webhook_url")"); fi
+            width=$(( $(ui_columns) - 12 ))
+            ui_measure address_width "$display"
+            if [ "$address_width" -le "$width" ]; then
+                ui_kv '地址' "$display"
+            else
+                ui_kv '地址' ''
+                printf '  %s\n' "$(ui_truncate "$display" "$((width + 10))")"
+            fi
+            if [ "$c" = feishu ]; then
+                ui_kv '签名' "$(jq -r '.notifications.feishu.secret | if type == "string" and length > 0 then "已设置" else "未设置" end' "$CONFIG_FILE")"
+                ui_kv '关键词' "$(ui_truncate "$(cfg '.notifications.feishu.keyword // "未设置"')" "$width")"
+            fi
         fi
         echo
         if [ "$c" = telegram ]; then ui_option 1 "设置 Bot Token 与接收者"; else ui_option 1 "设置 Webhook 地址"; fi
         ui_option 2 "设置服务器名称"
         ui_option 3 "开关定时报告并设置周期"
-        ui_option 4 "立即发送一次测试报告"
+        if [ "$c" = feishu ]; then ui_option 4 '发送测试消息'; else ui_option 4 '立即发送一次测试报告'; fi
         [ "$c" != telegram ] || ui_option 5 "切换 API 线路"
-        ui_option 6 "关闭此通道"
+        if webhook_channel "$c" && ! channel_enabled "$c"; then action='开启'; else action='关闭'; fi
+        ui_option 6 "${action}此通道"
+        if [ "$c" = feishu ]; then ui_option 7 '设置签名密钥'; ui_option 8 '设置关键词'; fi
         ui_rule
         ui_option 0 "返回"
-        ui_prompt 6 choice || return 0
+        ui_prompt "$last" choice || return 0
         case "$choice" in
             1)
                 if [ "$c" = telegram ]; then
@@ -489,11 +495,10 @@ manage_notification_channel() {
                     fi
                     with_dog_lock telegram_save_configuration_locked "$ids" "$v" true && echo -e "${GREEN}已保存${NC}"
                 else
-                    read -r -p " Webhook 地址（https://qyapi.weixin.qq.com/...，回车取消）: " v || continue
+                    IFS= read -r -s -p ' Webhook 地址（回车保留）: ' v || return 0
+                    printf '\n'
                     [ -n "$v" ] || continue
-                    [[ "$v" =~ ^https:// ]] || { echo -e "${RED}必须是 https:// 地址${NC}"; continue; }
-                    config_update '.notifications.wecom.webhook_url = $u | .notifications.wecom.enabled = true' --arg u "$v" &&
-                        echo -e "${GREEN}已保存${NC}"
+                    webhook_save_configuration "$c" webhook_url "$v" enabled true && echo -e "${GREEN}已保存${NC}"
                 fi ;;
             2)
                 read -r -p " 服务器名称（留空则使用主机名）: " v || continue
@@ -507,6 +512,12 @@ manage_notification_channel() {
                 fi
                 cron_sync || true ;;
             4)
+                if webhook_channel "$c"; then
+                    if ! webhook_has_url "$c" || [ "$c" != wecom ] || ! has_monitors; then
+                        webhook_test "$c" || true
+                        continue
+                    fi
+                fi
                 if has_monitors && ! has_notify_monitors; then
                     echo -e "${YELLOW}所有监控项均已关闭推送，没有可发送的内容（通知管理 → 选择推送的监控项）${NC}"
                     continue
@@ -533,10 +544,38 @@ manage_notification_channel() {
                     config_update '.notifications.telegram.api_route = "official"'
                 fi ;;
             6)
-                config_update ".notifications.${c}.enabled = false" && cron_sync || true ;;
+                if [ "$action" = '开启' ]; then
+                    webhook_save_configuration "$c" enabled true || true
+                else
+                    config_update ".notifications.${c}.enabled = false" && cron_sync || true
+                fi ;;
+            7)
+                [ "$c" = feishu ] || continue
+                IFS= read -r -s -p ' 签名密钥（回车保留）: ' v || return 0
+                printf '\n'
+                [ -n "$v" ] || continue
+                webhook_save_configuration "$c" secret "$v" && echo -e "${GREEN}已保存${NC}" ;;
+            8)
+                [ "$c" = feishu ] || continue
+                IFS= read -r -p ' 关键词（回车保留）: ' v || return 0
+                [ -n "$v" ] || continue
+                webhook_save_configuration "$c" keyword "$v" && echo -e "${GREEN}已保存${NC}" ;;
             0|"") return 0 ;;
         esac
     done
+}
+
+ui_webhook_summary() {
+    local channel="$1" color='' mark description
+    if ! channel_enabled "$channel"; then
+        mark='○'; description='未开启'
+    elif ! webhook_has_url "$channel"; then
+        color=$YELLOW; mark='▲'; description='未设置有效地址'
+    else
+        color=$GREEN; mark='●'; description=$(channel_summary "$channel")
+    fi
+    printf '  %b%s%b  %b%s%b %s\n' "$DIM" "$(ui_pad "$(notification_channel_name "$channel")" 8)" "$NC" \
+        "$color" "$mark" "$NC" "$(ui_truncate "$description" "$(( $(ui_columns) - 14 ))")"
 }
 
 manage_notifications() {
@@ -545,6 +584,7 @@ manage_notifications() {
         ui_title "通知管理"
         ui_kv "Telegram" "$(channel_summary telegram)"
         ui_kv "企业微信" "$(channel_summary wecom)"
+        ui_webhook_summary feishu
         ui_kv "推送范围" "$(notify_scope_summary)"
         if [ "$(cfg '.notifications.quota_alerts.enabled != false')" = true ]; then
             alerts="已开启"
@@ -557,9 +597,10 @@ manage_notifications() {
         ui_option 3 "选择推送的监控项"
         ui_option 4 "查看通知日志"
         ui_option 5 "配额提前告警（${alerts}，切换）"
+        ui_option 6 '飞书设置'
         ui_rule
         ui_option 0 "返回"
-        ui_prompt 5 choice || return 0
+        ui_prompt 6 choice || return 0
         case "$choice" in
             1) manage_notification_channel telegram ;;
             2) manage_notification_channel wecom ;;
@@ -568,6 +609,7 @@ manage_notifications() {
                tail -n 40 "$NOTIFY_LOG_FILE" 2>/dev/null || echo "  暂无日志"
                pause ;;
             5) config_update '.notifications.quota_alerts.enabled = (.notifications.quota_alerts.enabled == false)' ;;
+            6) manage_notification_channel feishu ;;
             0|"") return 0 ;;
         esac
     done

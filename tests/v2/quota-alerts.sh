@@ -83,7 +83,7 @@ curl() {
         arg="$1"; shift
         case "$arg" in
             --data-urlencode) case "$1" in text=*) text="${1#text=}" ;; esac; shift ;;
-            -d) text=$(jq -er '.text.content' <<< "$1") || return 1; shift ;;
+            --data-binary) text=$(jq -er '.text.content' "${1#@}") || return 1; shift ;;
         esac
     done
     threshold=$(sed -nE 's/^配额提前告警：已达 ([0-9]+)%$/\1/p' <<< "$text")
@@ -102,7 +102,7 @@ curl() {
     fi
     [ ! -f "$T/fail-$channel" ] || return 1
     printf '%s %s\n' "$channel" "$threshold" >> "$T/sent"
-    if [ "$channel" = telegram ]; then echo '{"ok":true}'; else echo '{"errcode":0}'; fi
+    if [ "$channel" = telegram ]; then echo '{"ok":true}'; else printf '{"errcode":0}\n200'; fi
 }
 export -f nft crontab ip tc systemctl service rc-service rc-update cron crond pgrep modprobe hostname sleep date curl
 
@@ -302,20 +302,26 @@ PAIRS
         validate_config_file "$CONFIG_FILE" ;;
     empty-credentials)
         # 渠道已开但凭据为空视为未配置：不认领、不算失败、不改配置；自检仍报错。
-        config_update '.notifications.telegram.bot_token="" | .notifications.wecom.enabled=true | .notifications.wecom.webhook_url=""'
+        config_update '.notifications.telegram.bot_token="" |
+            .notifications.wecom.enabled=true | .notifications.wecom.webhook_url="" |
+            .notifications.feishu={enabled:true,webhook_url:"",status_notifications:{enabled:true,interval:"1h"}}'
         before=$(sha256sum "$CONFIG_FILE"); tick; tick; check_count 0
         [ "$before" = "$(sha256sum "$CONFIG_FILE")" ]; [ ! -s "$T/attempts" ]
         ! grep -Fq '配置不完整' "$NOTIFY_LOG_FILE" 2>/dev/null
         self_check > "$T/selfcheck" 2>&1 || true
         grep -Fq 'Telegram 已开启但 Token/接收者不完整' "$T/selfcheck"
         grep -Fq '企业微信已开启但未设置 Webhook' "$T/selfcheck"
+        grep -Fq '飞书已开启但未设置 Webhook' "$T/selfcheck"
+        send_status_report feishu
+        expected_cron=$(desired_dog_cron_lines)
+        [[ "$expected_cron" != *'--send-status feishu'* ]]
         config_update '.notifications.telegram.bot_token="123456:synthetic" | .notifications.telegram.chat_id="" | .notifications.telegram.chat_ids=[]'
         before=$(sha256sum "$CONFIG_FILE"); tick; check_count 0
         [ "$before" = "$(sha256sum "$CONFIG_FILE")" ]; [ ! -s "$T/attempts" ]
-        # 补齐 Telegram 后正常告警，企业微信仍为空也不让本轮失败。
+        # 补齐 Telegram 后正常告警，其他空地址通道仍不占槽。
         config_update '.notifications.telegram.chat_ids=["-100001"] | .notifications.telegram.chat_id="-100001"'
         tick; sent_count 'telegram 80' 1; sent_count 'wecom 80' 0
-        jq -e '.notifications.quota_alerts.state.m1.sent.wecom == null' "$CONFIG_FILE" >/dev/null ;;
+        jq -e '.notifications.quota_alerts.state.m1.sent | .wecom == null and .feishu == null' "$CONFIG_FILE" >/dev/null ;;
     add-receiver-unconfigured)
         # 渠道尚不能发送时新增的接收者不预登记档位；补齐凭据后与原有接收者一样收到当期告警。
         config_update '.notifications.telegram.bot_token=""'

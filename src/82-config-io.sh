@@ -27,7 +27,7 @@ export_config() {
     rm -rf "$tmp"
     chmod 600 "$archive"
     dog_log_event export_config 0
-    echo -e "${GREEN}已导出：$archive（包含 Telegram/企业微信凭据，请妥善保管）${NC}"
+    echo -e "${GREEN}已导出：$archive（包含通知凭据，请妥善保管）${NC}"
 }
 
 import_config() {
