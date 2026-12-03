@@ -5,7 +5,7 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 if [ "${1:-}" != --case ]; then
     failures=0
-    for name in thresholds partial-failure skip reset cycle-change period-stable quota-edit quota-equivalent billing-edit reset-policy-edit reuse topology upgrade upgrade-first-tick menu concurrency validation empty-credentials; do
+    for name in thresholds partial-failure skip reset cycle-change period-stable quota-edit quota-equivalent billing-edit reset-policy-edit reuse topology upgrade upgrade-first-tick menu concurrency validation empty-credentials add-receiver-unconfigured; do
         if bash "$0" --case "$name"; then echo "PASS $name"; else echo "FAIL $name"; failures=$((failures + 1)); fi
     done
     echo "quota-alerts: failures=$failures"
@@ -316,5 +316,17 @@ PAIRS
         config_update '.notifications.telegram.chat_ids=["-100001"] | .notifications.telegram.chat_id="-100001"'
         tick; sent_count 'telegram 80' 1; sent_count 'wecom 80' 0
         jq -e '.notifications.quota_alerts.state.m1.sent.wecom == null' "$CONFIG_FILE" >/dev/null ;;
+    add-receiver-unconfigured)
+        # 渠道尚不能发送时新增的接收者不预登记档位；补齐凭据后与原有接收者一样收到当期告警。
+        config_update '.notifications.telegram.bot_token=""'
+        tick; check_count 0
+        telegram_set_chat_ids '-100001,-100002' >/dev/null
+        jq -e '.notifications.quota_alerts.state.m1.sent.telegram == null' "$CONFIG_FILE" >/dev/null
+        config_update '.notifications.telegram.bot_token="123456:synthetic"'
+        tick; sent_count 'telegram 80' 2
+        jq -e '.notifications.quota_alerts.state.m1.sent.telegram["80"] | keys == ["-100001","-100002"]' "$CONFIG_FILE" >/dev/null
+        # 渠道可发送时新增接收者仍只登记、不补发。
+        telegram_set_chat_ids '-100001,-100002,-100003' >/dev/null
+        tick; sent_count 'telegram 80' 2 ;;
     *) exit 2 ;;
 esac

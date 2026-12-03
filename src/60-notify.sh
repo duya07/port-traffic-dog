@@ -146,7 +146,9 @@ telegram_save_configuration_locked() {
     jq -e 'length > 0 and length <= 10' <<< "$ids" >/dev/null || return 2
     added=$(jq -cn --argjson ids "$ids" --argjson old "$old" '$ids - $old') || return 1
     if ! quota_alert_has_state; then initial=$(quota_alert_events) || return 1; fi
-    if [ "$(jq 'length' <<< "$added")" -gt 0 ]; then
+    # 只有渠道保存前就能发送时，新接收者才登记当期已越档位；否则补齐凭据后与原有接收者一样收到告警。
+    if [ "$(jq 'length' <<< "$added")" -gt 0 ] && channel_enabled telegram &&
+       [ -n "$(cfg '.notifications.telegram.bot_token // ""')" ] && [ "$(jq 'length' <<< "$old")" -gt 0 ]; then
         reached=$(quota_alert_events '' telegram '' '' true "$added") || {
             dog_error '无法读取当前配额，Telegram 接收者未保存'; return 1;
         }
