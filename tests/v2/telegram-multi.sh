@@ -3,7 +3,7 @@
 # shellcheck disable=SC1090,SC2317
 set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-CASES="validation cli menu status-many quota-partial legacy-first-tick legacy-post add-receiver delete-receiver migration migration-nonfirst single-compat storage concurrency atomic-failure seed-read-failure selfcheck short-token"
+CASES="validation cli menu status-many quota-partial legacy-first-tick legacy-post add-receiver add-receiver-skip-disabled add-receiver-skip-expired delete-receiver migration migration-nonfirst single-compat storage concurrency atomic-failure seed-read-failure selfcheck short-token"
 if [ "${1:-}" != --case ]; then
     failures=0
     for name in $CASES; do
@@ -247,6 +247,28 @@ case "$2" in
         main telegram --chat-ids '-100001,-100002,-100003' > "$T/cli"
         quota_alerts_tick
         count_chat -100003 0 ;;
+    add-receiver-skip-disabled|add-receiver-skip-expired)
+        percent 95
+        config_update '.monitors.m1.expiry_date="2028-01-26" |
+                       .monitors.m2=(.monitors.m1 | .ports=["8444"]) | .global.next_monitor_id=3'
+        if [ "$2" = add-receiver-skip-disabled ]; then
+            config_update '.monitors.m2.notify=false'
+        else
+            config_update '.monitors.m2.expiry_date="2028-01-24" |
+                           .monitors.m3=(.monitors.m2 | .ports=["8445"] | .expiry_date="2028-01-25") |
+                           .global.next_monitor_id=4'
+        fi
+        main telegram --chat-ids '-100001,-100002' > "$T/cli"
+        assert_ids '["-100001","-100002"]'
+        if ! jq -e '.notifications.quota_alerts.state |
+             keys == ["m1"] and .m1.sent.telegram == {"80":{"-100002":true},"90":{"-100002":true}}' \
+             "$CONFIG_FILE" >/dev/null; then
+            printf '新人登记名单含不具备通知资格的监控项（%s）\n' "$2" >&2
+            exit 1
+        fi
+        [ ! -s "$T/attempts.jsonl" ]
+        quota_alerts_tick
+        jq -se 'map(.chat)==["-100001","-100001"] and map(.level)==["80","90"]' "$T/sent.jsonl" >/dev/null ;;
     delete-receiver)
         setup_many
         quota_alerts_tick

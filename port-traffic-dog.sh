@@ -5328,10 +5328,10 @@ quota_alert_events() {
         --arg c "$only_channel" --arg t "$only_level" --argjson all "$all_reached" --argjson ids "$recipients" "$CONFIG_FILE") || return 1
     jq -e '.enabled and (.channels | length > 0) and (.thresholds | length > 0)' <<< "$options" >/dev/null || return 0
     today=$(get_current_date) || return 1
-    monitors=$(jq -c --arg id "$only_id" --arg today "$today" --argjson all "$all_reached" '
+    monitors=$(jq -c --arg id "$only_id" --arg today "$today" '
         .monitors | to_entries[] | select($id == "" or .key == $id) |
         select(.value | .quota.enabled == true and (.quota.monthly_limit // "unlimited") != "unlimited" and
-               ($all or (.notify != false and ((.expiry_date // "") == "" or .expiry_date > $today))))' "$CONFIG_FILE") || return 1
+               .notify != false and ((.expiry_date // "") == "" or .expiry_date > $today))' "$CONFIG_FILE") || return 1
     [ -n "$monitors" ] || return 0
     values=$(nft_read_values_checked) || return 1
     while IFS= read -r monitor; do
