@@ -5312,11 +5312,15 @@ readonly TELEGRAM_ALERT_MIGRATION_JQ='
 quota_alert_events() {
     local only_id="${1:-}" only_channel="${2:-}" only_level="${3:-}" only_recipient="${4:-}" all_reached="${5:-false}" recipients="${6:-null}"
     local options monitors values today monitor limit bytes percent
+    # 已开启但凭据为空的渠道按未配置处理：不认领、不计失败，避免每轮定时任务重试；自检单独报错。
     options=$(jq -c "$TELEGRAM_IDS_JQ"'
-        (.notifications // {}) as $n |
+        . as $root | (.notifications // {}) as $n |
+        def ready: if . == "telegram"
+            then (($n.telegram.bot_token // "") | tostring | length > 0) and ($root | telegram_ids | length > 0)
+            else (($n.wecom.webhook_url // "") | tostring | length > 0) end;
         {enabled: ($all or $n.quota_alerts.enabled != false),
          channels: (if $all then ["telegram"] else
-             ["telegram", "wecom"] | map(select(($c == "" or . == $c) and $n[.].enabled == true)) end),
+             ["telegram", "wecom"] | map(select(($c == "" or . == $c) and $n[.].enabled == true and ready)) end),
          recipients: (if $ids == null then telegram_ids else $ids end),
          thresholds: (($n.quota_alerts.thresholds // [80,90]) | sort | map(select($t == "" or tostring == $t)))}' \
         --arg c "$only_channel" --arg t "$only_level" --argjson all "$all_reached" --argjson ids "$recipients" "$CONFIG_FILE") || return 1

@@ -5,7 +5,7 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 if [ "${1:-}" != --case ]; then
     failures=0
-    for name in thresholds partial-failure skip reset cycle-change period-stable quota-edit quota-equivalent billing-edit reset-policy-edit reuse topology upgrade upgrade-first-tick menu concurrency validation; do
+    for name in thresholds partial-failure skip reset cycle-change period-stable quota-edit quota-equivalent billing-edit reset-policy-edit reuse topology upgrade upgrade-first-tick menu concurrency validation empty-credentials; do
         if bash "$0" --case "$name"; then echo "PASS $name"; else echo "FAIL $name"; failures=$((failures + 1)); fi
     done
     echo "quota-alerts: failures=$failures"
@@ -300,5 +300,21 @@ PAIRS
         config_update '.notifications.quota_alerts={enabled:false,thresholds:[85],state:null}'
         config_update 'del(.notifications.quota_alerts)'
         validate_config_file "$CONFIG_FILE" ;;
+    empty-credentials)
+        # 渠道已开但凭据为空视为未配置：不认领、不算失败、不改配置；自检仍报错。
+        config_update '.notifications.telegram.bot_token="" | .notifications.wecom.enabled=true | .notifications.wecom.webhook_url=""'
+        before=$(sha256sum "$CONFIG_FILE"); tick; tick; check_count 0
+        [ "$before" = "$(sha256sum "$CONFIG_FILE")" ]; [ ! -s "$T/attempts" ]
+        ! grep -Fq '配置不完整' "$NOTIFY_LOG_FILE" 2>/dev/null
+        self_check > "$T/selfcheck" 2>&1 || true
+        grep -Fq 'Telegram 已开启但 Token/接收者不完整' "$T/selfcheck"
+        grep -Fq '企业微信已开启但未设置 Webhook' "$T/selfcheck"
+        config_update '.notifications.telegram.bot_token="123456:synthetic" | .notifications.telegram.chat_id="" | .notifications.telegram.chat_ids=[]'
+        before=$(sha256sum "$CONFIG_FILE"); tick; check_count 0
+        [ "$before" = "$(sha256sum "$CONFIG_FILE")" ]; [ ! -s "$T/attempts" ]
+        # 补齐 Telegram 后正常告警，企业微信仍为空也不让本轮失败。
+        config_update '.notifications.telegram.chat_ids=["-100001"] | .notifications.telegram.chat_id="-100001"'
+        tick; sent_count 'telegram 80' 1; sent_count 'wecom 80' 0
+        jq -e '.notifications.quota_alerts.state.m1.sent.wecom == null' "$CONFIG_FILE" >/dev/null ;;
     *) exit 2 ;;
 esac
