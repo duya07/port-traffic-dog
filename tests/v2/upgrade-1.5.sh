@@ -339,7 +339,10 @@ while [ "$#" -gt 0 ]; do
         -K)
             if [ "${PTD_UPGRADE_NOTIFY_OK:-0}" = 1 ]; then
                 cat >/dev/null
-                printf '{"errcode":0,"ok":true}'; exit 0
+                printf '{"errcode":0,"ok":true}'
+                # 2.4.2 起 webhook_post 用 --write-out 取 HTTP 状态码。
+                case " $* " in *' --write-out '*) printf '\n200' ;; esac
+                exit 0
             fi
             echo 'unexpected notification' >> "$PTD_UNEXPECTED_SEND"; exit 1 ;;
     esac
