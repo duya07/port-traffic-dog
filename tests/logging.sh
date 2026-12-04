@@ -60,8 +60,23 @@ grep -q '日志' "$WORK/io.err"
 
 # --logs 只读：不创建配置目录与日志目录。
 absent="$WORK/absent"
-PORT_TRAFFIC_DOG_CONFIG_DIR="$absent" PORT_TRAFFIC_DOG_LOG_FILE="$absent/logs/traffic.log" \
+COLUMNS=500 PORT_TRAFFIC_DOG_CONFIG_DIR="$absent" PORT_TRAFFIC_DOG_LOG_FILE="$absent/logs/traffic.log" \
     bash "$ROOT/port-traffic-dog.sh" --logs > "$WORK/view.out"
 [ ! -e "$absent" ]
-grep -q '暂无日志' "$WORK/view.out"
+python3 - "$WORK/view.out" "$absent/logs" <<'PY'
+from pathlib import Path
+import sys
+
+lines = Path(sys.argv[1]).read_text().splitlines()
+expected = [('操作日志', 'traffic.log'), ('IP 限制日志', 'ip-guard.log'),
+            ('通知日志', 'notification.log')]
+start = 0
+for title, log in expected:
+    position = next(i for i in range(start, len(lines)) if title in lines[i])
+    assert '最近 50 条' in lines[position], lines[position]
+    path = f'{sys.argv[2]}/{log}'
+    assert lines[position + 1].strip() == path, lines[position + 1]
+    assert any(line.strip() == f'暂无日志（{path}）' for line in lines[position + 2:]), lines
+    start = position + 2
+PY
 echo 'Dog operation logging tests passed'

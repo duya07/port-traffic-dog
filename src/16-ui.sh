@@ -91,9 +91,9 @@ ui_rule() {
     printf ' %b%s%b\n' "$DIM" "${line// /─}" "$NC"
 }
 
-# 小节标题：空一行，标题与可选副标题，下接分隔线。
+# 小节标题：支持副标题和下一行说明，最后绘制分隔线。
 ui_title() {
-    local title="$1" subtitle="${2:-}" max w available
+    local title="$1" subtitle="${2:-}" detail="${3:-}" max w available
     max=$(( $(ui_columns) - 2 ))
     ui_measure w "$title"
     available=$((max - w - 3))
@@ -106,6 +106,7 @@ ui_title() {
     printf '\n %b%s%b' "$BOLD_CYAN" "$title" "$NC"
     [ -z "$subtitle" ] || printf ' %b·%b %s' "$DIM" "$NC" "$subtitle"
     printf '\n'
+    [ -z "$detail" ] || ui_note "$(ui_wrap "$detail" 2)"
     ui_rule
 }
 

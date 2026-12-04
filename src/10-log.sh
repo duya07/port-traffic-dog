@@ -89,13 +89,18 @@ dog_error() {
 }
 
 show_operation_logs() {
-    local file
+    local file title
     for file in "$LOG_FILE" "$LOG_DIR/ip-guard.log" "$NOTIFY_LOG_FILE"; do
-        ui_title "${file##*/}" "最近 50 条"
+        case "$file" in
+            "$LOG_FILE") title='操作日志' ;;
+            "$NOTIFY_LOG_FILE") title='通知日志' ;;
+            *) title='IP 限制日志' ;;
+        esac
+        ui_title "$title" "最近 50 条" "$file"
         if [ -f "$file" ] && [ ! -L "$file" ]; then
             if [[ "$file" == */ip-guard.log ]]; then
                 tail -n 50 -- "$file" | jq -r '"\(.time) \(.message // .event)"' 2>/dev/null || tail -n 50 -- "$file"
             else tail -n 50 -- "$file"; fi
-        else echo '  暂无日志'; fi
+        else printf '  %s\n' "$(ui_wrap "暂无日志（$file）" 2)"; fi
     done
 }
