@@ -307,6 +307,16 @@ done''')
                 lines = plain(capture(100, env, wrapper, answers)).splitlines()
                 index = next(i for i, line in enumerate(lines) if re.match(r'^\s+0\. ', line))
                 assert set(lines[index - 1].strip()) == {'─'}, (function, lines[index-2:index+1])
+                if function == 'manage_tc_recovery':
+                    text = '\n'.join(lines)
+                    assert '限速冲突与开机恢复' in text and '恢复方式' not in text, text
+                    assert '1. 检查限速规则，需要时重建' in text and '0. 返回\n' in text, text
+            wrapper = actual_wrapper(temp, name, 'show_tc_takeover_warning; show_tc_auto_recovery_notice')
+            for columns in (80, 60, 40):
+                lines = plain(capture(columns, env, wrapper, ())).splitlines()
+                assert all(width(line) <= columns for line in lines), (columns, lines)
+                joined = ''.join(lines)
+                assert '其他程序设置的限速不会保留。' in joined and '需要你在这里手动重建。' in joined, joined
         elif name == 'U7':
             wrapper = actual_wrapper(temp, name, 'ui_hostname')
             for extra, expected in [({'PTD_HOST_EMPTY': '1'}, 'fallback'),

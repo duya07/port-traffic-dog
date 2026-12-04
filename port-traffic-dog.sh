@@ -3510,19 +3510,13 @@ dog_tc_status_kind() {
 
 show_tc_takeover_warning() {
     echo -e "${RED}检测到当前 TC 配置可能已被其他程序修改。${NC}"
-    echo "继续操作将删除当前冲突的 TC/qdisc 配置，"
-    echo "并只重新建立 Dog/NTC 体系自身管理的规则。"
-    echo "其他程序创建的 TC 配置不会被保留。"
-    echo
-    echo -e "${YELLOW}如果其他 TC 管理脚本或服务仍然存在，其之后再次启动或重启时，"
-    echo -e "仍可能覆盖 Dog/NTC。建议卸载、关闭或禁用这些冲突程序。${NC}"
+    printf '%s\n' "$(ui_wrap '继续会删除现在冲突的限速配置，只重建 Dog 和 NTC 自己的规则。其他程序设置的限速不会保留。' 0)"
+    printf '%b%s%b\n' "$YELLOW" "$(ui_wrap '如果那个程序还在运行，它下次启动时可能又覆盖这里的规则。建议先卸载或停用它。' 0)" "$NC"
 }
 
 show_tc_auto_recovery_notice() {
-    echo "启用后，恢复服务会在开机网络就绪时检查 Dog/NTC TC 规则。"
-    echo "规则正常或当前没有需要恢复的规则时，不会修改 TC。"
-    echo "自动恢复只会在 root qdisc 为空闲/默认状态时恢复已有 Dog/NTC 规则。"
-    echo "检测到外部或未知 TC 时不会自动删除；必须由用户确认后手动重建。"
+    printf '%s\n' "$(ui_wrap '开启后，每次开机联网时检查 Dog 和 NTC 的限速规则。规则正常或本来就没有规则时，不做任何修改。' 0)"
+    printf '%s\n' "$(ui_wrap '只在网卡上没有别的限速配置时补回规则；发现其他程序的配置不会删除，需要你在这里手动重建。' 0)"
 }
 
 confirm_enable_tc_auto_recovery() {
@@ -3530,15 +3524,15 @@ confirm_enable_tc_auto_recovery() {
 
     show_tc_auto_recovery_notice
     echo
-    read -r -p "确认启用请输入 ENABLE: " confirm
+    read -r -p "输入 ENABLE 确认开启，其他输入会取消: " confirm
     if [ "$confirm" != "ENABLE" ]; then
-        echo "未启用。"
+        echo "已取消。"
         return 0
     fi
     if enable_tc_auto_recovery; then
-        echo -e "${GREEN}开机自动恢复已启用。${NC}"
+        echo -e "${GREEN}开机恢复已开启。${NC}"
     else
-        echo -e "${RED}开机自动恢复启用失败。${NC}"
+        echo -e "${RED}开机恢复没有开启成功。${NC}"
         return 1
     fi
 }
@@ -3556,17 +3550,16 @@ manage_tc_recovery() {
     local status_kind=""
 
     menu_clear
-    ui_title "TC 冲突处理 / 自动恢复"
-    ui_kv "TC 状态" "$(dog_tc_status_label)"
-    ui_kv "自动恢复" "$(tc_auto_recovery_state)"
-    ui_kv "恢复方式" "单一 systemd oneshot；启用后在网络就绪时执行一次"
+    ui_title "限速冲突与开机恢复"
+    ui_kv "限速规则" "$(dog_tc_status_label)"
+    ui_kv "开机恢复" "$(tc_auto_recovery_state)"
     echo
-    ui_option 1 "检测并按需重建 Dog/NTC 规则"
-    ui_option 2 "检测并按需重建，同时启用开机自动恢复"
-    ui_option 3 "启用开机自动恢复"
-    ui_option 4 "关闭开机自动恢复"
+    ui_option 1 "检查限速规则，需要时重建"
+    ui_option 2 "检查并重建，同时开启开机恢复"
+    ui_option 3 "开启开机恢复"
+    ui_option 4 "关闭开机恢复"
     ui_rule
-    ui_option 0 "返回主菜单"
+    ui_option 0 "返回"
     ui_prompt 4 tc_choice || return 0
     case "$tc_choice" in
         1|2)
@@ -3574,14 +3567,14 @@ manage_tc_recovery() {
             status_kind=$(dog_tc_status_kind "$status_output")
             case "$status_kind" in
                 ok)
-                    echo -e "${GREEN}当前 TC 状态正常，无需强制重建。${NC}"
+                    echo -e "${GREEN}限速规则正常，不需要重建。${NC}"
                     if [ "$tc_choice" = "2" ]; then
                         echo
                         confirm_enable_tc_auto_recovery || true
                     fi
                     ;;
                 idle)
-                    echo -e "${YELLOW}当前没有需要恢复的 Dog/NTC TC 规则。${NC}"
+                    printf '%b%s%b\n' "$YELLOW" "$(ui_wrap 'Dog 和 NTC 现在都没有设置限速，不需要重建。' 0)" "$NC"
                     if [ "$tc_choice" = "2" ]; then
                         echo
                         confirm_enable_tc_auto_recovery || true
@@ -3590,24 +3583,24 @@ manage_tc_recovery() {
                 conflict)
                     show_tc_takeover_warning
                     echo
-                    read -r -p "确认继续请输入 REBUILD: " confirm
+                    read -r -p "输入 REBUILD 确认重建，其他输入会取消: " confirm
                     if [ "$confirm" = "REBUILD" ] && run_shared_tc_recovery --manual; then
-                        echo -e "${GREEN}TC 检测/重建完成。${NC}"
+                        echo -e "${GREEN}限速规则已检查并重建。${NC}"
                         if [ "$tc_choice" = "2" ]; then
                             if enable_tc_auto_recovery; then
-                                echo -e "${GREEN}开机自动恢复已启用。${NC}"
+                                echo -e "${GREEN}开机恢复已开启。${NC}"
                             else
-                                echo -e "${RED}TC 已重建，但开机自动恢复启用失败。${NC}"
+                                printf '%b%s%b\n' "$RED" "$(ui_wrap '限速规则已重建，但开机恢复没有开启成功。' 0)" "$NC"
                             fi
                         fi
                     elif [ "$confirm" != "REBUILD" ]; then
                         echo "已取消。"
                     else
-                        echo -e "${RED}TC 重建失败，请运行 dog --self-check 查看详情。${NC}"
+                        printf '%b%s%b\n' "$RED" "$(ui_wrap '重建失败。运行 dog --self-check 查看原因。' 0)" "$NC"
                     fi
                     ;;
                 *)
-                    echo -e "${RED}无法确认当前 TC 状态，未修改 qdisc。请先运行 dog --self-check。${NC}"
+                    printf '%b%s%b\n' "$RED" "$(ui_wrap '无法确认网卡上的限速状态，没有做任何修改。请先运行 dog --self-check。' 0)" "$NC"
                     ;;
             esac
             ;;
@@ -3616,13 +3609,13 @@ manage_tc_recovery() {
             ;;
         4)
             if disable_tc_auto_recovery; then
-                echo -e "${GREEN}开机自动恢复已关闭。${NC}"
+                echo -e "${GREEN}开机恢复已关闭。${NC}"
             else
-                echo -e "${RED}开机自动恢复关闭失败；现有启用状态未被确认改变。${NC}"
+                echo -e "${RED}关闭开机恢复失败，它可能还是开启的。${NC}"
             fi
             ;;
         0|"") return 0 ;;
-        *) echo -e "${RED}无效选择。${NC}" ;;
+        *) ui_menu_number_error 4 ;;
     esac
 }
 
