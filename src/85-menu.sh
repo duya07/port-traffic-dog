@@ -470,14 +470,14 @@ menu_reset_now() {
 menu_config_io() {
     local choice file
     ui_title "配置导出/导入"
-    ui_option 1 "导出配置与统计"
+    ui_option 1 "导出配置和统计（文件里含通知凭据）"
     ui_option 2 "导入配置包"
     ui_rule
     ui_option 0 "返回"
     ui_prompt 2 choice || return 0
     case "$choice" in
         1) export_config ;;
-        2) read -r -p " 配置包路径: " file || return 0
+        2) read -r -p "$(ui_input_prompt '配置包路径（导出时显示的文件路径；回车取消）')" file || return 0
            [ -n "$file" ] && import_config "$file" ;;
     esac
 }

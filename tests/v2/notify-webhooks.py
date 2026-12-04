@@ -944,7 +944,8 @@ class Webhooks(unittest.TestCase):
             moved = json.load(package.extractfile(name))
         self.assertEqual(moved['notifications'], self.data['notifications'])
         self.assertNotIn(PRIVATE.encode(), result.stdout + result.stderr)
-        self.assertIn('通知凭据'.encode(), result.stdout)
+        self.assertEqual(result.stdout.decode().splitlines()[-2:],
+                         [f'已导出：{archive}', '文件里有通知凭据，不要发给别人。'])
 
     def test_import_restores_new_channels_or_rolls_back_whole_config(self):
         status = {'status_notifications': {'enabled': True, 'interval': '15m'}}

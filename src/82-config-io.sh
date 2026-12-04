@@ -27,7 +27,8 @@ export_config() {
     rm -rf "$tmp"
     chmod 600 "$archive"
     dog_log_event export_config 0
-    echo -e "${GREEN}已导出：$archive（包含通知凭据，请妥善保管）${NC}"
+    printf '%b已导出：%s%b\n' "$GREEN" "$archive" "$NC"
+    printf '%s\n' '文件里有通知凭据，不要发给别人。'
 }
 
 import_config() {
@@ -53,14 +54,17 @@ import_config() {
     schema=$(jq -r '.schema // (if has("ports") then 1 else 0 end)' "$src/config.json" 2>/dev/null || echo 0)
     case "$schema" in
         2) validate_config_file "$src/config.json" || { rm -rf "$tmp"; dog_error "配置无效，未导入"; return 1; } ;;
-        1) echo -e "${YELLOW}这是 1.5.x 导出的配置包，将按旧格式迁移（流量取包内灾备值）${NC}" ;;
-        *) rm -rf "$tmp"; dog_error "无法识别的配置格式"; return 1 ;;
+        1) printf '%b%s%b\n' "$YELLOW" "$(ui_wrap '这是 1.5 版导出的配置包，会先转换成新格式，流量用包里保存的数值。' 0)" "$NC" ;;
+        *) rm -rf "$tmp"
+           printf '%b%s%b\n' "$RED" "$(ui_wrap '认不出这个配置包。请用 Dog 1.5 或更新版本导出的文件。' 0)" "$NC" >&2
+           log_notification '错误：无法识别的配置格式'
+           return 1 ;;
     esac
     if [ "$schema" = "1" ] && jq -e '[.ports[] | select((.bandwidth_limit.enabled // false))] | length > 0' "$src/config.json" >/dev/null; then
         tc_require_ntc_compatible || { rm -rf "$tmp"; return 1; }
     fi
     if has_monitors; then
-        echo -e "${YELLOW}导入会替换当前全部 $(monitor_ids | grep -c .) 个监控项及其统计。${NC}"
+        printf '%b%s%b\n' "$YELLOW" "$(ui_wrap "导入会替换现有的全部 $(monitor_ids | grep -c .) 个监控项和它们的统计，不能恢复。" 0)" "$NC"
     fi
     confirm "确认导入" || { rm -rf "$tmp"; return 0; }
 
