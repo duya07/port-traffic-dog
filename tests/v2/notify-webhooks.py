@@ -70,7 +70,8 @@ curl() {
 crontab() {
     case "$*" in
         -l) command cat "$PTD_NOTIFY_TMP/cron" ;;
-        -) command cat > "$PTD_NOTIFY_TMP/cron" ;;
+        -) [ "${PTD_NOTIFY_CRON_WRITE_FAIL:-0}" = 0 ] || return 1
+           command cat > "$PTD_NOTIFY_TMP/cron" ;;
         *) return 1 ;;
     esac
 }
@@ -524,6 +525,37 @@ class Webhooks(unittest.TestCase):
         ])
         self.assertIn('请先填写地址再开启', transcript)
         self.assertEqual((self.config.read_bytes(), self.config.stat().st_mtime_ns, cron.read_bytes()), before)
+        self.assertEqual(self.requests, [])
+
+    def test_saved_config_with_failed_cron_says_saved_and_how_to_repair(self):
+        cron = self.folder / 'cron'
+        log = self.config.parent / 'logs' / 'notification.log'
+        warning = '配置已保存，但定时任务没有更新。请运行 dog --repair 修复。'
+        self.data['notifications']['feishu'] = {
+            'enabled': False, 'status_notifications': {'enabled': True, 'interval': '15m'},
+        }
+        self.save()
+        failing = {**self.env, 'PTD_NOTIFY_CRON_WRITE_FAIL': '1'}
+        endpoint = (self.url(PRIVATE + 'cron-fail') + '\n').encode()
+        before = cron.read_bytes()
+        result = self.cmd(['notify', 'feishu', '--enable', '--url', '-'], endpoint, env=failing)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.folder / 'leaked-argv').exists())
+        self.assertIn(('飞书' + warning).encode(), result.stderr)
+        stored = self.cfg()['notifications']['feishu']
+        self.assertTrue(stored['enabled'])
+        self.assertEqual(stored['webhook_url'], self.url(PRIVATE + 'cron-fail'))
+        self.assertEqual(cron.read_bytes(), before)
+        self.assertIn('飞书' + warning, log.read_text())
+
+        self.env = failing
+        transcript = self.menu_transcript([
+            ('请选择 [0-', b'6'), ('请选择 [0-8]', b'6'),
+            ('请选择 [0-8]', b'0'), ('请选择 [0-', b'0'),
+        ])
+        self.assertIn('飞书' + warning, transcript)
+        self.assertFalse(self.cfg()['notifications']['feishu']['enabled'])
+        self.assertEqual(cron.read_bytes(), before)
         self.assertEqual(self.requests, [])
 
 

@@ -554,7 +554,11 @@ manage_notification_channel() {
                 if [ "$action" = '开启' ]; then
                     webhook_save_configuration "$c" enabled true || true
                 else
-                    config_update ".notifications.${c}.enabled = false" && cron_sync || true
+                    if webhook_channel "$c"; then
+                        webhook_save_configuration "$c" enabled false || true
+                    else
+                        config_update ".notifications.${c}.enabled = false" && cron_sync || true
+                    fi
                 fi ;;
             7)
                 if [ "$c" = webhook ]; then

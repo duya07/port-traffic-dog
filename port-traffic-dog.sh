@@ -5319,7 +5319,11 @@ manage_notification_channel() {
                 if [ "$action" = '开启' ]; then
                     webhook_save_configuration "$c" enabled true || true
                 else
-                    config_update ".notifications.${c}.enabled = false" && cron_sync || true
+                    if webhook_channel "$c"; then
+                        webhook_save_configuration "$c" enabled false || true
+                    else
+                        config_update ".notifications.${c}.enabled = false" && cron_sync || true
+                    fi
                 fi ;;
             7)
                 if [ "$c" = webhook ]; then
@@ -5647,7 +5651,15 @@ webhook_save_configuration() {
             ({}; $fields[$i] as $key | $fields[$i + 1] as $value |
                  .[$key] = (if $key == "enabled" then $value == "true" else $value end))') || return 1
     with_dog_lock webhook_update_configuration_locked "$channel" <<< "$patch" || return
-    cron_sync
+    # 配置已提交，不回滚；只说明定时任务未同步和修复办法，返回值保持非 0。
+    local rc=0 warning
+    cron_sync || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        warning="$(notification_channel_name "$channel")配置已保存，但定时任务没有更新。请运行 dog --repair 修复。"
+        printf '%s\n' "$warning" >&2
+        log_notification "$warning"
+    fi
+    return "$rc"
 }
 
 webhook_test() {
