@@ -453,7 +453,11 @@ class Webhooks(unittest.TestCase):
         ]:
             self.assert_rc(self.cmd(['notify', 'feishu', *args], stdin), 2)
             self.assertEqual(self.config.read_bytes(), before)
-        self.assert_rc(self.cmd(['notify', 'feishu', '--url', '-'], b'\n'))
+        # Simulate a legacy configuration saved before the enable check.
+        self.data = self.cfg()
+        self.data['notifications']['feishu']['webhook_url'] = ''
+        self.save()
+        before = self.config.read_bytes()
         self.assert_rc(self.cmd(['notify', 'test', 'feishu']), 1)
         self.assert_rc(self.cmd(['--send-status', 'feishu']))
         self.assert_rc(self.functions('quota_alerts_tick'))
@@ -463,6 +467,65 @@ class Webhooks(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn('飞书已开启但'.encode(), result.stdout)
         self.assertNotIn(PRIVATE.encode(), result.stdout + result.stderr)
+        self.assertEqual(self.config.read_bytes(), before)
+
+    def test_webhook_cli_rejects_enabled_blank_address_without_writes(self):
+        cron = self.folder / 'cron'
+        for channel in ('wecom', 'feishu', 'dingtalk', 'webhook'):
+            with self.subTest(channel=channel):
+                self.data = self.cfg()
+                self.data['notifications'][channel] = {
+                    'enabled': False, 'status_notifications': {'enabled': True, 'interval': '15m'},
+                }
+                self.save()
+                before = self.config.read_bytes(), self.config.stat().st_mtime_ns, cron.read_bytes()
+                with self.subTest(action='enable'):
+                    result = self.cmd(['notify', channel, '--enable'])
+                    self.assert_rc(result, 2)
+                    self.assertIn('请先填写地址再开启'.encode(), result.stderr)
+                    self.assertEqual((self.config.read_bytes(), self.config.stat().st_mtime_ns, cron.read_bytes()), before)
+
+                endpoint = (self.url(f'{PRIVATE}{channel}-valid') + '\n').encode()
+                self.assert_rc(self.cmd(['notify', channel, '--enable', '--url', '-'], endpoint))
+                self.assertTrue(self.cfg()['notifications'][channel]['enabled'])
+                self.assertIn(f' --send-status {channel} ', cron.read_text())
+                before = self.config.read_bytes(), self.config.stat().st_mtime_ns, cron.read_bytes()
+                with self.subTest(action='clear-while-enabled'):
+                    result = self.cmd(['notify', channel, '--url', '-'], b'\n')
+                    self.assert_rc(result, 2)
+                    self.assertIn('请先填写地址再开启'.encode(), result.stderr)
+                    self.assertEqual((self.config.read_bytes(), self.config.stat().st_mtime_ns, cron.read_bytes()), before)
+
+                self.assert_rc(self.cmd(['notify', channel, '--url', '-', '--disable'], b'\n'))
+                stored = self.cfg()['notifications'][channel]
+                self.assertFalse(stored['enabled'])
+                self.assertEqual(stored['webhook_url'], '')
+                self.assertNotIn(f' --send-status {channel} ', cron.read_text())
+        self.assertEqual(self.requests, [])
+
+    def test_webhook_cli_can_enable_using_stored_address(self):
+        self.channel('feishu', PRIVATE + 'stored-address', enabled=False,
+                     status_notifications={'enabled': True, 'interval': '15m'})
+        before = self.cfg()['notifications']['feishu']['webhook_url']
+        self.assert_rc(self.cmd(['notify', 'feishu', '--enable']))
+        self.assertEqual(self.cfg()['notifications']['feishu']['webhook_url'], before)
+        self.assertTrue(self.cfg()['notifications']['feishu']['enabled'])
+        self.assertIn(' --send-status feishu ', (self.folder / 'cron').read_text())
+        self.assertEqual(self.requests, [])
+
+    def test_webhook_menu_refuses_enabling_without_address(self):
+        self.data['notifications']['wecom']['webhook_url'] = ''
+        self.save()
+        cron = self.folder / 'cron'
+        before = self.config.read_bytes(), self.config.stat().st_mtime_ns, cron.read_bytes()
+        transcript = self.menu_transcript([
+            ('请选择 [0-8]', b'2'), ('请选择 [0-6]', b'6'),
+            ('请选择 [0-6]', b'0'), ('请选择 [0-8]', b'0'),
+        ])
+        self.assertIn('请先填写地址再开启', transcript)
+        self.assertEqual((self.config.read_bytes(), self.config.stat().st_mtime_ns, cron.read_bytes()), before)
+        self.assertEqual(self.requests, [])
+
 
     def test_serialized_feishu_limit_and_wecom_utf8_limit(self):
         long_text = ('中文😀\t"\\' * 5500).encode()
@@ -607,7 +670,7 @@ class Webhooks(unittest.TestCase):
         self.assertEqual(len(self.requests), 3)
         self.assertEqual(self.requests[-1][0], '/ding-quota')
         self.assertTrue(json.loads(self.requests[-1][2])['text']['content'].startswith('配额提前告警：已达 80%'))
-        self.assert_rc(self.cmd(['notify', 'dingtalk', '--url', '-'], b'\n'))
+        self.assert_rc(self.cmd(['notify', 'dingtalk', '--disable', '--url', '-'], b'\n'))
         self.assertNotIn(' --send-status dingtalk ', cron.read_text())
         self.assert_rc(self.cmd(['--send-status', 'dingtalk']))
         self.assert_rc(self.cmd(['notify', 'test', 'dingtalk']), 1)
@@ -739,8 +802,9 @@ class Webhooks(unittest.TestCase):
         self.assertEqual(self.cfg()['notifications']['webhook']['header'], header.decode())
 
     def test_generic_quota_retries_only_failed_channel(self):
-        self.channel('webhook', 'generic-retry', status_notifications={'enabled': True, 'interval': '6h'})
-        self.assert_rc(self.cmd(['notify', 'webhook', '--url', '-'], b'\n'))
+        self.channel('webhook', 'generic-retry', webhook_url='',
+                     status_notifications={'enabled': True, 'interval': '6h'})
+        self.assert_rc(self.cmd(['--refresh-notification-cron']))
         cron = self.folder / 'cron'
         self.assertNotIn(' --send-status webhook ', cron.read_text())
         self.assert_rc(self.cmd(['--send-status', 'webhook']))
@@ -766,7 +830,7 @@ class Webhooks(unittest.TestCase):
         self.assert_rc(self.functions('quota_alerts_tick'))
         self.assertEqual(len(self.requests), 3)
         self.assertEqual(self.requests[-1][0], '/generic-retry')
-        self.assert_rc(self.cmd(['notify', 'webhook', '--url', '-'], b'\n'))
+        self.assert_rc(self.cmd(['notify', 'webhook', '--disable', '--url', '-'], b'\n'))
         self.assertNotIn(' --send-status webhook ', cron.read_text())
         self.assert_rc(self.cmd(['--send-status', 'webhook']))
         self.assert_rc(self.cmd(['notify', 'test', 'webhook']), 1)

@@ -190,6 +190,21 @@ webhook_send() {
     webhook_post "$channel" "$url" "$payload" "$display"
 }
 
+# 在同一把 Dog 锁内检查并保存合并后的配置。旧配置只读时无需迁移。
+webhook_update_configuration_locked() {
+    local channel="$1" updated
+    updated=$(jq -c --arg c "$channel" --slurpfile changes /dev/stdin '
+        ((.notifications[$c] // {}) + $changes[0]) |
+        if .enabled == true and (.webhook_url // "") == "" then null else . end' "$CONFIG_FILE") || return 1
+    if [ "$updated" = null ]; then
+        printf '请先填写地址再开启。\n' >&2
+        return 2
+    fi
+    [ -n "$updated" ] || return 1
+    config_update '.notifications[$c] = $updated[0]' \
+        --arg c "$channel" --slurpfile updated /dev/stdin <<< "$updated"
+}
+
 # 私密输入和配置内容只经标准输入传给 jq；所有字段校验后只提交一次。
 webhook_save_configuration() {
     local channel="$1" patch key value
@@ -228,8 +243,7 @@ webhook_save_configuration() {
         reduce range(0; ($fields | length) - 1; 2) as $i
             ({}; $fields[$i] as $key | $fields[$i + 1] as $value |
                  .[$key] = (if $key == "enabled" then $value == "true" else $value end))') || return 1
-    config_update '.notifications[$c] = ((.notifications[$c] // {}) + $changes[0])' \
-        --arg c "$channel" --slurpfile changes /dev/stdin <<< "$patch" || return
+    with_dog_lock webhook_update_configuration_locked "$channel" <<< "$patch" || return
     cron_sync
 }
 
