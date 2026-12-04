@@ -5,7 +5,7 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 if [ "${1:-}" != --case ]; then
     failures=0
-    for name in add-cron-failure remove-cron-failure replace-ports-confirm; do
+    for name in add-cron-failure remove-cron-failure replace-ports-confirm billing-numbered billing-legacy; do
         if bash "$0" --case "$name"; then printf 'PASS %s\n' "$name"
         else printf 'FAIL %s\n' "$name"; failures=$((failures + 1)); fi
     done
@@ -93,5 +93,17 @@ case "$2" in
         run_menu $'2\nm1\n3\n9443\ny\n0\n0'
         jq -e '.monitors.m1.ports == ["9443"]' "$CONFIG_FILE" >/dev/null
         grep -Fq '9443' "$T/nft-writes" ;;
+    billing-numbered|billing-legacy)
+        cp "$CONFIG_FILE" "$T/config-before"
+        run_menu $'7\nm1\n1\n\n0'
+        cmp -s "$CONFIG_FILE" "$T/config-before"
+        if [ "$2" = billing-numbered ]; then second=2; first=1; else second=single; first=double; fi
+        run_menu "$(printf '7\nm1\n1\n%s\n0' "$second")"
+        if ! jq -e '.monitors.m1.billing_mode == "single"' "$CONFIG_FILE" >/dev/null; then
+            printf '选择 %s 后，没有保存单向计费。\n' "$second" >&2
+            exit 1
+        fi
+        run_menu "$(printf '7\nm1\n1\n%s\n0' "$first")"
+        jq -e '.monitors.m1.billing_mode == "double"' "$CONFIG_FILE" >/dev/null ;;
     *) printf '未知用例：%s\n' "$2" >&2; exit 2 ;;
 esac

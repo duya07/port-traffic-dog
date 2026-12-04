@@ -6,7 +6,8 @@
 monitor_set_expiry() {
     local id="$1" date="$2" rc=0
     if [ -n "$date" ] && ! is_valid_date "$date"; then
-        dog_error "到期日格式应为 YYYY-MM-DD"
+        printf '%b%s%b\n' "$RED" "日期格式不对：$date。请按 年-月-日 填写，如 2027-01-31。" "$NC" >&2
+        log_notification '错误：到期日格式应为 YYYY-MM-DD'
         return 1
     fi
     dog_lock || return 75

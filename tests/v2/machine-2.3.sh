@@ -544,11 +544,13 @@ EOF
         seed
         jq '.daily={"2026-11-15":{rx:100,tx:200},"2026-12-01":{rx:7,tx:9},"2026-12-02":{rx:3,tx:4}}' "$MACHINE_TRAFFIC_FILE" > "$T/new"; mv "$T/new" "$MACHINE_TRAFFIC_FILE"
         before=$(sha256sum "$MACHINE_TRAFFIC_FILE")
-        menu_quota_reset < <(printf 'n\n15\n500\n') >"$T/menu" 2>"$T/err"
+        COLUMNS=80 menu_quota_reset < <(printf 'n\n15\n500\n') >"$T/menu" 2>"$T/err"
         jq -e '.global.machine_reset_day==15 and .global.data_retention_days==500' "$CONFIG_FILE" >/dev/null
         summary | jq -e '.period_start=="2026-11-15" and .next_reset=="2026-12-15" and .rx==110 and .tx==213' >/dev/null
         grep -F '11-15' "$T/menu" >/dev/null
-        grep -F '监控项日统计' "$T/menu" >/dev/null
+        grep -F '重置日填服务商的账单日。' "$T/menu" >/dev/null
+        grep -F '保存天数同时决定监控项每日统计保留多久。' "$T/menu" >/dev/null
+        grep -F '已保存：每月 15 日重置，每日记录保存 500 天' "$T/menu" >/dev/null
         [ "$(sha256sum "$MACHINE_TRAFFIC_FILE")" = "$before" ] ;;
     menu-machine-preserve)
         seed
@@ -564,7 +566,7 @@ EOF
         for input in $'n\n15\n30\n' $'n\n0\n500\n'; do
             menu_quota_reset <<< "$input" >"$T/menu" 2>"$T/err"
             [ "$(config_snapshot)" = "$before" ]
-            grep -F '未保存' "$T/menu" >/dev/null
+            grep -F '设置没有保存。' "$T/menu" >/dev/null
             [ -s "$T/err" ]
         done
         menu_quota_reset < <(printf 'n\n15\n') >"$T/menu" 2>"$T/err"

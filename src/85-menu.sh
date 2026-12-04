@@ -350,14 +350,15 @@ menu_quota_for() {
     ui_kv "当前配额" "$quota（$(billing_mode_label "$(mget "$id" .billing_mode double)")）"
     ui_kv "自动重置" "$(monitor_reset_label "$id" 2>/dev/null || echo 不自动重置)"
     echo
-    read -r -p " 流量配额（如 500GB、1.5TB；0 取消配额；回车不变）: " limit || return 0
-    if [ -n "$limit" ]; then
-        monitor_set_quota "$id" "$limit" && echo -e "${GREEN}配额已更新${NC}"
+    read -r -p " 流量配额（如 500GB、1.5TB；0 表示不限额；回车不变）: " limit || return 0
+    if [ -n "$limit" ] && monitor_set_quota "$id" "$limit"; then
+        if [ "$limit" = 0 ]; then echo -e "${GREEN}已改为不限额${NC}"
+        else echo -e "${GREEN}配额已设为 $limit${NC}"; fi
     fi
-    if confirm " 修改自动重置策略"; then
+    if confirm " 修改自动重置方式？"; then
         policy=$(prompt_reset_policy "$(mget "$id" .reset_policy.day 1)") || return 0
         monitor_set_reset_policy "$id" "$policy" &&
-            echo -e "${GREEN}重置策略已更新：$(monitor_reset_label "$id" 2>/dev/null || echo 不自动重置)${NC}"
+            echo -e "${GREEN}自动重置已改为：$(monitor_reset_label "$id" 2>/dev/null || echo 不自动重置)${NC}"
     fi
 }
 
@@ -366,12 +367,13 @@ menu_machine_config() {
     ui_title "本机网卡账单周期"
     ui_kv "重置日" "每月 $(machine_reset_day) 日"
     ui_kv "保存天数" "$(machine_keep_days) 天"
-    ui_note "新保存天数也用于监控项日统计"
+    ui_note "$(ui_wrap '重置日填服务商的账单日。没有这一天的月份（如 2 月 30 日）在当月最后一天重置。' 2)"
+    ui_note "$(ui_wrap '保存天数同时决定监控项每日统计保留多久。' 2)"
     read -r -p " 重置日（1-31，回车不变）: " day || return 0
-    read -r -p " 保存天数（31-3650，回车不变）: " keep || return 0
+    read -r -p " 每日记录保存天数（31-3650，回车不变）: " keep || return 0
     if [ -n "$day$keep" ]; then
-        if ! machine_set_config "$day" "$keep"; then ui_note "未保存网卡设置"; return 0; fi
-        printf '  网卡设置已保存\n'
+        if ! machine_set_config "$day" "$keep"; then ui_note "设置没有保存。"; return 0; fi
+        ui_note "$(ui_wrap "已保存：每月 $(machine_reset_day) 日重置，每日记录保存 $(machine_keep_days) 天" 2)"
     fi
     data=$(machine_traffic_json) || return 0
     ui_machine_traffic "$data"
@@ -395,21 +397,26 @@ menu_quota_reset() {
 
 menu_bandwidth() {
     local id input rate current
-    ui_title "带宽限制"
+    ui_title "限速"
     id=$(select_monitor "要设置的监控项") || return 0
     if current=$(monitor_tc_rate "$id"); then current=$(format_tc_rate "$current"); else current="不限速"; fi
     _menu_monitor_header "$id"
     ui_kv "当前限速" "$current"
-    ui_note "上下行分别限制，同一监控项的端口共享带宽"
+    ui_note "$(ui_wrap '上传和下载各按这个速度限制，同一监控项的端口共用。' 2)"
     echo
-    read -r -p " 带宽（如 100Mbps、1Gbps；0 取消限速；回车不变）: " input || return 0
+    read -r -p " 限速（如 100Mbps、1Gbps；0 取消限速；回车不变）: " input || return 0
     [ -n "$input" ] || return 0
-    validate_bandwidth "$input" || { echo -e "${RED}格式无效，示例：100Mbps、1Gbps${NC}"; return 1; }
+    validate_bandwidth "$input" || {
+        printf '%b%s%b\n' "$RED" "$(ui_wrap "格式不对：$input。请写整数加 Kbps、Mbps 或 Gbps，如 100Mbps。" 0)" "$NC"
+        return 1
+    }
     if [ "$input" = "0" ]; then rate=0; else rate=$(convert_bandwidth_to_tc "$input"); fi
     if [ "$rate" != "0" ] && [ "$(tc_auto_recovery_state 2>/dev/null || echo 未启用)" != "已启用" ]; then
         show_tc_auto_recovery_notice 2>/dev/null || true
     fi
-    tc_set_monitor_limit "$id" "$rate" && echo -e "${GREEN}带宽限制已更新${NC}"
+    tc_set_monitor_limit "$id" "$rate" || return "$?"
+    if [ "$input" = 0 ]; then echo -e "${GREEN}已取消限速${NC}"
+    else echo -e "${GREEN}限速已设为 $input${NC}"; fi
 }
 
 menu_expiry() {
@@ -417,12 +424,16 @@ menu_expiry() {
     ui_title "服务到期"
     id=$(select_monitor "要设置的监控项") || return 0
     _menu_monitor_header "$id"
-    ui_kv "当前到期" "$(monitor_expiry_label "$id" 2>/dev/null || echo 未设置)"
+    ui_kv "到期日" "$(monitor_expiry_label "$id" 2>/dev/null || echo 未设置)"
     echo
-    read -r -p " 到期日 YYYY-MM-DD（0 取消到期；回车不变）: " input || return 0
+    ui_note "$(ui_wrap '到了这一天（北京时间），这个监控项的端口会被封锁。' 2)"
+    read -r -p " 到期日（如 2027-01-31；0 取消；回车不变）: " input || return 0
     [ -n "$input" ] || return 0
-    [ "$input" = "0" ] && input=""
-    monitor_set_expiry "$id" "$input" && echo -e "${GREEN}到期设置已更新${NC}"
+    if [ "$input" = 0 ]; then
+        monitor_set_expiry "$id" "" && echo -e "${GREEN}已取消到期日${NC}"
+    else
+        monitor_set_expiry "$id" "$input" && echo -e "${GREEN}到期日已设为 $input${NC}"
+    fi
 }
 
 menu_billing_remark() {
@@ -438,9 +449,11 @@ menu_billing_remark() {
     ui_option 0 "返回"
     ui_prompt 2 choice || return 0
     case "$choice" in
-        1) ui_note "double 双向：入站+出站，各按 2 倍计（与上游一致）；single 单向：入站+出站按 1 倍计"
-           read -r -p " 模式 [double/single]: " input || return 0
-           [ -n "$input" ] && monitor_set_billing "$id" "$input" && echo -e "${GREEN}已切换为$(billing_mode_label "$input")${NC}" ;;
+        1) ui_note "1 双向计费：（入站 + 出站）× 2"
+           ui_note "2 单向计费：入站 + 出站"
+           read -r -p " 请选择 [1-2]，回车不变: " input || return 0
+           case "$input" in 1) input=double ;; 2) input=single ;; esac
+           [ -n "$input" ] && monitor_set_billing "$id" "$input" && echo -e "${GREEN}已改为$(billing_mode_label "$input")${NC}" ;;
         2) read -r -p " 新备注（最长 64 字符，留空清除）: " input || return 0
            monitor_set_remark "$id" "$input" && echo -e "${GREEN}备注已更新${NC}" ;;
     esac
@@ -450,8 +463,8 @@ menu_reset_now() {
     local id
     ui_title "立即重置流量"
     id=$(select_monitor "要清零的监控项") || return 0
-    confirm " 确认清零 $id 的本周期流量与已用配额（自动重置日程不变）" || return 0
-    reset_monitor "$id" manual && echo -e "${GREEN}已清零${NC}"
+    confirm " 确认清零 $id 本周期的流量和已用配额？不能恢复，自动重置日期不变" || return 0
+    reset_monitor "$id" manual && echo -e "${GREEN}已清零 $id${NC}"
 }
 
 menu_config_io() {
