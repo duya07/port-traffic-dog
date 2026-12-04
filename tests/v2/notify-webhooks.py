@@ -47,7 +47,7 @@ check_private_args() {
 }
 jq() { check_private_args "$@" || return; command jq "$@"; }
 curl() {
-    local spec first
+    local spec first arg previous='' connect='' total=''
     check_private_args "$@" || return
     spec=$(command cat) || return
     first=${spec%%$'\n'*}
@@ -56,6 +56,15 @@ curl() {
         "url = \"http://127.0.0.1:${PTD_NOTIFY_PLAIN_PORT:-0}/"*'"') ;;
         *) touch "$PTD_NOTIFY_TMP/non-loopback"; return 98 ;;
     esac
+    for arg; do
+        case "$previous" in
+            --connect-timeout) connect=$arg ;;
+            --max-time) total=$arg ;;
+        esac
+        previous=$arg
+    done
+    printf '%s %s\n' "$connect" "$total" >> "$PTD_NOTIFY_TMP/curl-timeouts"
+    [ "${PTD_NOTIFY_CURL_RC:-0}" = 0 ] || return "$PTD_NOTIFY_CURL_RC"
     printf '%s\n' "$spec" | command curl "$@"
 }
 crontab() {
@@ -323,6 +332,39 @@ class Webhooks(unittest.TestCase):
         self.assertNotIn(b'fixture-private-response', log)
         self.assertIn(b'HTTP 500', log)
 
+    def test_webhooks_use_shorter_connect_timeout_than_telegram(self):
+        channels = ('wecom', 'feishu', 'dingtalk', 'webhook')
+        for name in channels:
+            self.channel(name, name)
+            self.replies[f'/{name}'] = (200, b'{"code":0,"errcode":0}', 0)
+        self.data['notifications']['telegram'].update(enabled=True, api_route='custom',
+                                                      custom_api_base=self.url('telegram'))
+        self.save()
+        telegram_path = f'/telegram/bot{PRIVATE}telegram/sendMessage'
+        self.replies[telegram_path] = (200, b'{"ok":true}', 0)
+        for name in channels:
+            self.assert_rc(self.cmd(['notify', 'test', name]))
+        self.assert_rc(self.cmd(['--send-status', 'telegram']))
+        self.assertTrue([path for path, _, _ in self.requests] ==
+                        [f'/{name}' for name in channels] + [telegram_path])
+        timeouts = (self.folder / 'curl-timeouts').read_text().splitlines()
+        self.assertEqual(timeouts[-1], '10 30')
+        self.assertEqual(timeouts[:-1], ['5 10'] * len(channels))
+
+    def test_webhook_transport_failure_reasons_are_distinct(self):
+        self.channel('wecom', PRIVATE + 'wecom-timeout-7654')
+        for curl_rc, reason in ((6, 'DNS 解析失败'), (7, '连接失败'), (28, '传输超时'),
+                                (55, '连接或传输失败')):
+            with self.subTest(curl_rc=curl_rc):
+                result = self.cmd(['notify', 'test', 'wecom'],
+                                  env=dict(self.env, PTD_NOTIFY_CURL_RC=str(curl_rc)))
+                self.assert_rc(result, 1)
+                log = (self.config.parent / 'logs' / 'notification.log').read_text().splitlines()[-1]
+                self.assertTrue(log.endswith(f'，{reason}）'))
+                self.assertNotIn(PRIVATE, log)
+        self.assertEqual(self.requests, [])
+        self.assertEqual(len((self.folder / 'curl-timeouts').read_text().splitlines()), 4)
+
     def test_timeout_leaves_only_one_attempt(self):
         self.channel('wecom', 'slow-wecom')
         self.replies['/slow-wecom'] = (200, b'{"errcode":0}', 12)
@@ -331,7 +373,7 @@ class Webhooks(unittest.TestCase):
         self.assertLess(time.monotonic() - start, 12)
         self.assertEqual([path for path, _, _ in self.requests], ['/slow-wecom'])
         log = (self.config.parent / 'logs' / 'notification.log').read_text()
-        self.assertIn('连接或传输失败', log)
+        self.assertIn('传输超时', log)
 
     def test_wecom_menu_uses_shared_status_markers(self):
         for enabled, endpoint, expected in (

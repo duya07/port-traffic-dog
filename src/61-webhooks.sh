@@ -1,5 +1,8 @@
 # ── Webhook 通知 ─────────────────────────────────────────────────────
 
+readonly WEBHOOK_CONNECT_TIMEOUT=5
+readonly WEBHOOK_MAX_TIME=10
+
 webhook_channel() {
     case "$1" in wecom|feishu|dingtalk|webhook) return 0 ;; *) return 1 ;; esac
 }
@@ -111,21 +114,28 @@ webhook_event_payload() {
 
 webhook_post() {
     local channel="$1" url="$2" payload="$3" display="$4" header="${5:-}" title response http body
-    local protocols='=https'
+    local protocols='=https' rc=0 reason
     [ "$channel" != webhook ] || protocols='=http,https'
     title=$(notification_channel_name "$channel")
     url=${url//\\/\\\\}
     url=${url//\"/\\\"}
     header=${header//\\/\\\\}
     header=${header//\"/\\\"}
-    if ! response=$({
+    response=$({
         printf 'url = "%s"\n' "$url"
         if [ -n "$header" ]; then printf 'header = "%s"\n' "$header"; fi
     } | curl -q -sS -K - --globoff --proto "$protocols" \
-        --connect-timeout "$NOTIFY_CONNECT_TIMEOUT" --max-time 10 \
+        --connect-timeout "$WEBHOOK_CONNECT_TIMEOUT" --max-time "$WEBHOOK_MAX_TIME" \
         -H 'Content-Type: application/json' --data-binary @/dev/fd/3 \
-        --write-out $'\n%{http_code}' 3< <(printf '%s' "$payload") 2>/dev/null); then
-        log_notification "$title 发送失败（$display，连接或传输失败）"
+        --write-out $'\n%{http_code}' 3< <(printf '%s' "$payload") 2>/dev/null) || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        case "$rc" in
+            6) reason='DNS 解析失败' ;;
+            7) reason='连接失败' ;;
+            28) reason='传输超时' ;;
+            *) reason='连接或传输失败' ;;
+        esac
+        log_notification "$title 发送失败（$display，$reason）"
         return 1
     fi
     http=${response##*$'\n'}
