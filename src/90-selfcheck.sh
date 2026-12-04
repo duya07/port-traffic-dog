@@ -84,7 +84,7 @@ self_check() {
         saved=$(jq -r '.saved_at // empty' "$TRAFFIC_DATA_FILE" 2>/dev/null || true)
         if [ -n "$saved" ]; then
             age=$(( $(date +%s) - $(date -d "$saved" +%s 2>/dev/null || echo 0) ))
-            if [ "$age" -le 300 ]; then sc_ok "流量灾备 ${age}s 前更新"; else sc_warn "流量灾备已 $((age / 60)) 分钟未更新（定时任务可能未执行）"; fi
+            if [ "$age" -le 300 ]; then sc_ok "流量备份 ${age} 秒前更新"; else sc_warn "流量灾备已 $((age / 60)) 分钟未更新（定时任务可能未执行）"; fi
         else
             sc_warn "尚无流量灾备文件"
         fi
@@ -132,7 +132,7 @@ self_check() {
     if [ "$SC_ERRORS" -eq 0 ]; then
         echo -e "${GREEN}自检通过${NC}（警告 $SC_WARNINGS）"
     else
-        echo -e "${RED}发现 $SC_ERRORS 个错误${NC}（警告 $SC_WARNINGS），可运行 dog --repair 自动修复"
+        printf '%b%s%b\n' "$RED" "$(ui_wrap "发现 $SC_ERRORS 个错误、$SC_WARNINGS 个警告。运行 dog --repair 可以修复其中能自动处理的部分。" 0)" "$NC"
     fi
     [ "$SC_ERRORS" -eq 0 ]
 }

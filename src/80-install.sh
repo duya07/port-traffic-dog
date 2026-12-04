@@ -106,9 +106,12 @@ update_dog_locked() {
     local force="${1:-}" tmp sums new cur ver backup guard_installed=false rc=0
     tmp=$(mktemp -d) || return 1
     sums="$tmp/SHA256SUMS"; new="$tmp/port-traffic-dog.sh"
-    echo "正在从 GitHub Release 获取最新版本（$DOG_REPO）..."
+    echo "正在检查新版本（GitHub：$DOG_REPO）..."
     if ! download_url "$(release_asset_url SHA256SUMS)" "$sums"; then
-        rm -rf "$tmp"; dog_error "无法下载 SHA256SUMS（仓库尚无 Release 或网络不可达）"; return 1
+        rm -rf "$tmp"
+        printf '%b%s%b\n' "$RED" "$(ui_wrap '下载校验文件失败，可能是网络不通，或者还没有发布版本。' 0)" "$NC" >&2
+        log_notification '错误：无法下载 SHA256SUMS（仓库尚无 Release 或网络不可达）'
+        return 1
     fi
     release_download_verified port-traffic-dog.sh "$new" "$sums" || { rm -rf "$tmp"; return 1; }
     bash -n "$new" || { rm -rf "$tmp"; dog_error "新脚本语法检查失败"; return 1; }
@@ -118,7 +121,10 @@ update_dog_locked() {
     if [ -z "$ver" ]; then rm -rf "$tmp"; dog_error "无法识别新脚本版本"; return 1; fi
     if [ "$ver" = "$cur" ] && [ "$force" != "--force" ]; then rm -rf "$tmp"; echo "已是最新版本"; return 0; fi
     if version_lt "$ver" "$cur" && [ "$force" != "--force" ]; then
-        rm -rf "$tmp"; dog_error "Release 版本 $ver 低于当前 $cur，已拒绝降级（如确需降级请加 --force）"; return 1
+        rm -rf "$tmp"
+        printf '%b%s%b\n' "$RED" "$(ui_wrap "最新发布版 $ver 比当前的 $cur 旧，没有降级。确实要降级请运行 dog --update --force。" 0)" "$NC" >&2
+        log_notification "错误：Release 版本 $ver 低于当前 $cur，已拒绝降级（如确需降级请加 --force）"
+        return 1
     fi
     [ -f "$IP_GUARD_SCRIPT_PATH" ] && guard_installed=true
     # 只在服务原本运行时才重启（与 1.5.x 一致）；状态无法确认时不动任何文件。
@@ -182,7 +188,7 @@ uninstall_dog() {
     else
         echo "配置与统计也会删除（可加 --keep-config 保留）"
     fi
-    confirm "确认卸载" || { echo "已取消"; return 0; }
+    confirm "确认卸载 Dog？不能恢复" || { echo "已取消"; return 0; }
     dog_lock || return 75
     DOG_UNINSTALL_STARTED=true   # 交互菜单据此判断：已开始卸载则退出菜单；取消或锁忙则回到菜单
     cron_remove_all || rc=1
@@ -209,9 +215,9 @@ uninstall_dog() {
     rm -f "$INSTALLED_SCRIPT_PATH" || rc=1
     cleanup_tc_recovery_files_if_unused || true
     if [ "$rc" -eq 0 ]; then
-        echo -e "${GREEN}卸载完成。依赖软件包未删除，如需移除可运行：bash port-traffic-dog.sh --dependencies remove${NC}"
+        printf '%b%s%b\n' "$GREEN" "$(ui_wrap '卸载完成。安装时装的依赖软件包还在，不需要的话可以运行：bash port-traffic-dog.sh --dependencies remove' 0)" "$NC"
     else
-        echo -e "${YELLOW}卸载完成，但有部分清理步骤失败，请检查 nft list ruleset 与 tc qdisc show${NC}"
+        printf '%b%s%b\n' "$YELLOW" "$(ui_wrap '卸载完成，但有几步清理失败。可运行 nft list ruleset 和 tc qdisc show 检查残留。' 0)" "$NC"
     fi
     return "$rc"
 }
