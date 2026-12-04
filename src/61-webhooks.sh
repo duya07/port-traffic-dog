@@ -1,7 +1,7 @@
 # ── Webhook 通知 ─────────────────────────────────────────────────────
 
 webhook_channel() {
-    case "$1" in wecom|feishu|dingtalk) return 0 ;; *) return 1 ;; esac
+    case "$1" in wecom|feishu|dingtalk|webhook) return 0 ;; *) return 1 ;; esac
 }
 
 webhook_supports_signing() {
@@ -14,6 +14,7 @@ notification_channel_name() {
         wecom) printf '企业微信' ;;
         feishu) printf '飞书' ;;
         dingtalk) printf '钉钉' ;;
+        webhook) printf '通用 Webhook' ;;
     esac
 }
 
@@ -99,12 +100,28 @@ webhook_text_payload() {
         else longest_prefix(0; $text | length) as $end_at | ($text[:$end_at] + $suffix) | payload end'
 }
 
+webhook_event_payload() {
+    local text="$1" event="$2" level="$3" title="$4" host="$5" now
+    now=$(beijing_date '+%Y-%m-%dT%H:%M:%S+08:00') || return 1
+    printf '%s\0%s\0%s\0%s\0%s\0%s\0.' "$text" "$event" "$level" "$title" "$host" "$now" |
+        jq -Rsc --arg version "$SCRIPT_VERSION" 'split("\u0000") as $fields |
+            {source:"port-traffic-dog", version:$version, host:$fields[4], event:$fields[1],
+             level:$fields[2], title:$fields[3], text:$fields[0], time:$fields[5]}'
+}
+
 webhook_post() {
-    local channel="$1" url="$2" payload="$3" display="$4" title response http body
+    local channel="$1" url="$2" payload="$3" display="$4" header="${5:-}" title response http body
+    local protocols='=https'
+    [ "$channel" != webhook ] || protocols='=http,https'
     title=$(notification_channel_name "$channel")
     url=${url//\\/\\\\}
     url=${url//\"/\\\"}
-    if ! response=$(printf 'url = "%s"\n' "$url" | curl -q -sS -K - --globoff --proto '=https' \
+    header=${header//\\/\\\\}
+    header=${header//\"/\\\"}
+    if ! response=$({
+        printf 'url = "%s"\n' "$url"
+        if [ -n "$header" ]; then printf 'header = "%s"\n' "$header"; fi
+    } | curl -q -sS -K - --globoff --proto "$protocols" \
         --connect-timeout "$NOTIFY_CONNECT_TIMEOUT" --max-time 10 \
         -H 'Content-Type: application/json' --data-binary @/dev/fd/3 \
         --write-out $'\n%{http_code}' 3< <(printf '%s' "$payload") 2>/dev/null); then
@@ -118,7 +135,7 @@ webhook_post() {
         return 1
     fi
     body=${response%$'\n'*}
-    if ! jq -se --arg c "$channel" '
+    if [ "$channel" != webhook ] && ! jq -se --arg c "$channel" '
         length == 1 and (.[0] | type == "object" and
           if $c == "feishu" then if has("code") then .code == 0 else .StatusCode == 0 end
           else .errcode == 0 end)' <<< "$body" >/dev/null 2>&1; then
@@ -129,11 +146,21 @@ webhook_post() {
 }
 
 webhook_send() {
-    local channel="$1" text="$2" settings url display keyword secret timestamp='' signature='' payload
+    local channel="$1" text="$2" settings url display keyword secret timestamp='' signature='' payload header
     settings=$(jq -ce --arg c "$channel" "$WEBHOOK_URL_JQ"'
         .notifications[$c] | select(.webhook_url | webhook_url_ok($c))' "$CONFIG_FILE" 2>/dev/null) || return 1
     url=$(jq -r '.webhook_url' <<< "$settings") || return 1
     display=$(webhook_mask_url "$url")
+    if [ "$channel" = webhook ]; then
+        if ! header=$(jq -er "$WEBHOOK_URL_JQ"'
+            .header | if . == null then "" else select(webhook_header_ok) end' <<< "$settings" 2>/dev/null); then
+            log_notification "通用 Webhook 发送失败（$display，自定义请求头无效）"
+            return 1
+        fi
+        payload=$(webhook_event_payload "$text" "$3" "$4" "$5" "$(channel_server_name "$channel")") || return 1
+        webhook_post "$channel" "$url" "$payload" "$display" "$header"
+        return
+    fi
     if webhook_supports_signing "$channel"; then
         keyword=$(jq -r '.keyword // ""' <<< "$settings") || return 1
         # 保留从已有 JSON 读取的签名密钥尾部换行。
@@ -164,7 +191,13 @@ webhook_save_configuration() {
             webhook_url)
                 if [ -n "$value" ] && ! printf '%s' "$value" | jq -Rse --arg c "$channel" \
                     "$WEBHOOK_URL_JQ webhook_url_ok(\$c)" >/dev/null 2>&1; then
-                    printf 'Webhook 地址无效，须使用 HTTPS。\n' >&2
+                    if [ "$channel" = webhook ]; then printf 'Webhook 地址无效，须使用 HTTP 或 HTTPS。\n' >&2
+                    else printf 'Webhook 地址无效，须使用 HTTPS。\n' >&2; fi
+                    return 2
+                fi ;;
+            header)
+                if ! printf '%s' "$value" | jq -Rse "$WEBHOOK_URL_JQ webhook_header_ok" >/dev/null 2>&1; then
+                    printf '自定义请求头无效，须为一行 Name: Value，不可覆盖传输字段。\n' >&2
                     return 2
                 fi ;;
             secret)
@@ -216,11 +249,14 @@ cli_webhook_notify() {
     while [ "$#" -gt 0 ]; do
         flag="$1"
         case "$flag" in
-            --url|--secret)
+            --url|--secret|--header)
                 [ "${2:-}" = '-' ] || { printf '凭据参数须用 - 从标准输入逐行读取。\n' >&2; return 2; }
                 if [ "$flag" = --secret ]; then
                     webhook_supports_signing "$channel" || { printf '此渠道不使用签名密钥。\n' >&2; return 2; }
                     field=secret
+                elif [ "$flag" = --header ]; then
+                    [ "$channel" = webhook ] || { printf '仅通用 Webhook 支持自定义请求头。\n' >&2; return 2; }
+                    field=header
                 else field=webhook_url; fi
                 value=''
                 if [ -t 0 ]; then

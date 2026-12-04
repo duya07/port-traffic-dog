@@ -158,17 +158,31 @@ dog edit m1 --notify off              不出现在状态推送中（默认 on；
 
 ## 6) 通知
 
-菜单 9 配置 Telegram、企业微信和飞书，各自设置是否发送定时报告及推送间隔。Telegram 可使用官方或自定义 HTTPS 线路，HTTP 只允许本机回环。状态推送使用 `dog status` 的正文。nft 表或计数器缺失时，Dog 会发送包含修复提示的告警。
+菜单 9 配置 Telegram、企业微信、飞书（6）、钉钉（7）和通用 Webhook（8）。各渠道可设置定时报告和间隔。Telegram 可使用官方或自定义 HTTPS 线路，HTTP 只允许本机回环。状态推送使用 `dog status` 的正文。nft 表或计数器缺失时，Dog 会发送包含修复提示的告警。
 
-飞书在菜单 9 → 6 配置，可选填签名密钥和关键词。企业微信与飞书均使用 HTTPS。也可用 `dog notify feishu --url - --secret - --keyword 通知 --enable` 配置，每个带 `-` 的参数按出现顺序从标准输入读取一行，终端输入会隐藏。企业微信用 `dog notify wecom --url - --enable`；两者都支持 `--disable` 和 `dog notify test <feishu|wecom>`。启用但未填有效地址时，自检会提示补齐配置。
+```bash
+dog notify wecom --url - --enable
+dog notify feishu --url - --secret - --keyword 通知 --enable
+dog notify dingtalk --url - --secret - --keyword 通知 --enable
+dog notify webhook --url - --header - --enable
+dog notify test webhook
+```
 
-钉钉在菜单 9 → 7 配置，也可用 `dog notify dingtalk --url - --secret - --keyword 通知 --enable`，测试用 `dog notify test dingtalk`。钉钉使用 HTTPS，可选签名密钥和关键词。
+每个 `-` 按参数顺序从标准输入读取一行，终端输入会隐藏。飞书和钉钉可选填签名密钥和关键词。通用 Webhook 可选填写一条 `Name: Value` 请求头。CLI 为 `--header -` 输入空行可清除请求头，菜单回车保留原值。企业微信、飞书、钉钉和通用 Webhook 均支持 `--disable` 和 `dog notify test <渠道>`。启用但未填有效地址时，自检会提示补齐配置。
 
-企业微信、飞书和钉钉每次投递最多等待 10 秒，要求 HTTP 成功且机器人确认接收。配额告警的失败由下一轮定时任务补发。飞书和钉钉请求体最多 20,000 字节，企业微信文本最多 2,048 字节。导出包及包内配置权限均为 `0600`，包含完整通知凭据，请按私密备份保存。
+企业微信、飞书和钉钉使用 HTTPS，以 HTTP 2xx 和机器人确认接收为成功。通用 Webhook 支持 HTTPS 和 HTTP，以 HTTP 2xx（包括 204）为成功。菜单会提示 HTTP 明文传输。四个渠道每次投递最多等待 10 秒。飞书和钉钉请求体最多 20,000 字节，企业微信文本最多 2,048 字节。导出包及包内配置权限均为 `0600`，包含完整通知凭据，请按私密备份保存。
+
+通用 Webhook 用 `POST application/json` 发送固定的八个字段。`source` 固定为 `port-traffic-dog`，`version` 为脚本版本，`host` 为该渠道配置的服务器名称或系统主机名，`title` 和 `text` 为标题和正文，`time` 为北京时间 ISO 8601（`+08:00`）。其余字段取值如下。
+
+| `event` | `level` | 场景 |
+| --- | --- | --- |
+| `status` | `info` / `warning` | 状态报告，流量读数异常时为 `warning` |
+| `quota_warning` | `warning` / `critical` | 配额用量达到 80% / 90% |
+| `test` | `info` | 从菜单或 CLI 发送测试消息 |
 
 按监控项开关推送（2.1）：菜单 9 →“选择推送的监控项”勾选（输入序号切换，可一次输入多个；`a` 全部推送、`n` 全部不推送），或 `dog edit m2 --notify off`。关闭的监控项不出现在推送里，报告头的“监控项 N 个”和周期总流量也不计入，接收方看不到它；它的计数器缺失也不会触发告警。所有监控项都关闭时不发送（不发空报告），只在 `notification.log` 记一条“状态报告未发送”。拆分出的新监控项继承原项的推送开关；合并以目标项为准。配置字段为 `.monitors.<id>.notify`（缺省为 true）；降级回 2.0.0 时该字段被忽略，即恢复全部推送。
 
-配额提前告警默认开启。每个计费周期达到 80% 和 90% 时，Dog 向每位启用的 Telegram 接收者和已启用的企业微信各推送一次。下轮任务只重试失败的发送。流量重置后重新计算档位，等字节的配额改写（如 `1GB` 改成 `1024MB`）保留原档位。可以在菜单 9 的「配额提前告警」切换，单项 `notify=false` 会同时关闭该项的提前告警。从 2.0 或 2.1 升级时，Dog 会根据恢复后的用量登记已达到的档位，避免补发。如果进程在认领后、发送完成前被终止，已认领的发送在本周期内会跳过该档位。
+配额提前告警默认开启。每个计费周期达到 80% 和 90% 时，Dog 向启用的每位 Telegram 接收者及每个已配置的其他启用渠道各发一次。下一轮只重试发送失败的接收者或渠道。流量重置后重新计算档位，等字节的配额改写（如 `1GB` 改成 `1024MB`）保留原档位。可以在菜单 9 的「配额提前告警」切换，单项 `notify=false` 会同时关闭该项的提前告警。从 2.0 或 2.1 升级时，Dog 会根据恢复后的用量登记已达到的档位，避免补发。如果进程在认领后、发送完成前被终止，已认领的发送在本周期内会跳过该档位。
 
 ## 7) IP Guard（在线 IP / 并发连接限制）
 

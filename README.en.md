@@ -160,17 +160,31 @@ The `machine` object in `dog status --json` equals `dog machine --json`. `period
 
 ## 6) Notifications
 
-Use menu 9 to configure Telegram, WeCom and Feishu. Each channel has its own report setting and interval. Telegram can use the official API or a custom HTTPS endpoint. Plain HTTP is allowed on loopback. Notifications reuse the `dog status` report text. If the nft table or counters are missing, Dog sends a warning with repair instructions.
+Use menu 9 to configure Telegram, WeCom, Feishu (6), DingTalk (7) and the generic webhook (8). Each channel has its own report setting and interval. Telegram can use the official API or a custom HTTPS endpoint. Plain HTTP is allowed on loopback. Notifications reuse the `dog status` report text. If the nft table or counters are missing, Dog sends a warning with repair instructions.
 
-Set up Feishu in menu 9 → 6, with an optional signing secret and keyword. Feishu and WeCom require HTTPS. For CLI setup, run `dog notify feishu --url - --secret - --keyword Notice --enable` or `dog notify wecom --url - --enable`. Each `-` reads one line from standard input in option order, with hidden input on a terminal. Use `--disable` to turn a channel off or `dog notify test <feishu|wecom>` to send a test message. Self-check reports enabled channels that are missing a valid URL.
+```bash
+dog notify wecom --url - --enable
+dog notify feishu --url - --secret - --keyword Notice --enable
+dog notify dingtalk --url - --secret - --keyword Notice --enable
+dog notify webhook --url - --header - --enable
+dog notify test webhook
+```
 
-Set up DingTalk in menu 9 → 7 or with `dog notify dingtalk --url - --secret - --keyword Notice --enable`. Use `dog notify test dingtalk` to send a test. DingTalk requires HTTPS and supports an optional signing secret and keyword.
+Each `-` reads one line from standard input in option order, with hidden input on a terminal. Feishu and DingTalk support an optional signing secret and keyword. The generic webhook accepts one optional `Name: Value` header. Enter a blank line for `--header -` to clear it. Pressing Enter in the menu keeps the current value. All four channels support `--disable` and `dog notify test <channel>`. Self-check reports enabled channels that are missing a valid URL.
 
-WeCom, Feishu and DingTalk allow up to 10 seconds per delivery and require HTTP success and a platform acknowledgement. The next scheduled run retries a failed quota warning. Feishu and DingTalk requests are limited to 20,000 bytes and WeCom text to 2,048 bytes. The export archive and the configuration inside are both mode `0600` and contain complete notification credentials. Keep the archive private.
+WeCom, Feishu and DingTalk use HTTPS and require HTTP 2xx and a platform acknowledgement. The generic webhook supports HTTPS and HTTP and treats HTTP 2xx, including 204, as success. The menu identifies plain HTTP. All four channels allow up to 10 seconds per delivery. Feishu and DingTalk requests are limited to 20,000 bytes and WeCom text to 2,048 bytes. The export archive and the configuration inside are both mode `0600` and contain complete notification credentials. Keep the archive private.
+
+The generic webhook sends eight fields via `POST application/json`. `source` is `port-traffic-dog`, `version` is the script version, `host` is the server name configured for that channel or the system hostname, `title` and `text` contain the message, and `time` is ISO 8601 in Beijing time (`+08:00`). The remaining fields describe the event.
+
+| `event` | `level` | When sent |
+| --- | --- | --- |
+| `status` | `info` / `warning` | Status report, with `warning` when traffic readings are unavailable |
+| `quota_warning` | `warning` / `critical` | Quota reaches 80% / 90% |
+| `test` | `info` | Test message from the menu or CLI |
 
 Per-monitor switches (2.1): in menu 9, "select monitors to report", toggle by number (several at once; `a` for all, `n` for none), or run `dog edit m2 --notify off`. A disabled monitor is left out of reports, the monitor count and the cycle total; its missing counters do not trigger alerts either. If every monitor is disabled nothing is sent (no empty report); `notification.log` records "status report not sent". A monitor split off inherits the switch; a merge keeps the target's setting. The field is `.monitors.<id>.notify` (default true); 2.0.0 ignores it, which means all monitors are reported after a downgrade.
 
-Quota warnings are on by default. In each billing cycle Dog sends one message to each Telegram recipient and to WeCom if enabled at 80% and at 90%. Only failed deliveries are retried on the next cron run. Traffic resets recalculate the levels, and equivalent quota edits (such as `1GB` to `1024MB`) keep recorded levels. Toggle quota warnings in menu 9. Setting `notify=false` on a monitor also turns off its warnings. When upgrading from 2.0 or 2.1, Dog records levels already reached using the restored usage. If the process is killed after claiming a delivery and before completing it, that delivery is skipped for the rest of the cycle.
+Quota warnings are on by default. At 80% and 90% in each billing cycle, Dog sends one message to each enabled Telegram recipient and to each other channel that is enabled and configured. The next cron run retries only recipients or channels whose delivery failed. Traffic resets recalculate the levels, and equivalent quota edits (such as `1GB` to `1024MB`) keep recorded levels. Toggle quota warnings in menu 9. Setting `notify=false` on a monitor also turns off its warnings. When upgrading from 2.0 or 2.1, Dog records levels already reached using the restored usage. If the process is killed after claiming a delivery and before completing it, that delivery is skipped for the rest of the cycle.
 
 ## 7) IP Guard (online IP / concurrent connection limits)
 

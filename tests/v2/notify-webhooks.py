@@ -2,6 +2,7 @@
 """实际 Dog CLI 和真实 curl，只向测试自建的随机回环端口投递。"""
 
 import base64
+from datetime import datetime, timedelta
 import errno
 import fcntl
 import hashlib
@@ -51,7 +52,8 @@ curl() {
     spec=$(command cat) || return
     first=${spec%%$'\n'*}
     case "$first" in
-        "url = \"https://127.0.0.1:$PTD_NOTIFY_PORT/"*'"') ;;
+        "url = \"https://127.0.0.1:$PTD_NOTIFY_PORT/"*'"' | \
+        "url = \"http://127.0.0.1:${PTD_NOTIFY_PLAIN_PORT:-0}/"*'"') ;;
         *) touch "$PTD_NOTIFY_TMP/non-loopback"; return 98 ;;
     esac
     printf '%s\n' "$spec" | command curl "$@"
@@ -84,6 +86,8 @@ hostname() { printf '%s\n' node.example.invalid; }
 date() {
     case "${*: -1}" in
         +%s) echo 1700000000 ;;
+        '+%Y-%m-%d %H:%M:%S') echo "2026-12-03 14:15:16" ;;
+        +%Y-%m-%dT%H:%M:%S+08:00) echo "2026-12-03T14:15:16+08:00" ;;
         +%s%3N)
             if [ "${PTD_DING_DATE_NO_MILLIS:-0}" = 1 ]; then echo 1700000000%3N;
             else echo 1700000000000; fi ;;
@@ -333,9 +337,9 @@ class Webhooks(unittest.TestCase):
         self.channel('feishu', PRIVATE + 'old-feishu-6789', secret=FEISHU_SECRET)
         endpoint = self.url(PRIVATE + 'new-feishu-4567')
         transcript = self.menu_transcript([
-            ('请选择 [0-7]', b'6'), ('请选择 [0-8]', b'1'),
+            ('请选择 [0-', b'6'), ('请选择 [0-8]', b'1'),
             ('Webhook 地址（回车保留）: ', endpoint.encode()),
-            ('请选择 [0-8]', b'0'), ('请选择 [0-7]', b'0'),
+            ('请选择 [0-8]', b'0'), ('请选择 [0-', b'0'),
         ])
         for number, label in enumerate(('Telegram 设置', '企业微信设置', '选择推送的监控项',
                                         '查看通知日志', '配额提前告警', '飞书设置'), 1):
@@ -426,24 +430,33 @@ class Webhooks(unittest.TestCase):
     def test_previous_cron_removes_new_rows_without_changing_lock(self):
         self.channel('feishu', 'cron-feishu', status_notifications={'enabled': True, 'interval': '15m'})
         self.channel('dingtalk', 'cron-ding', status_notifications={'enabled': True, 'interval': '30m'})
+        self.channel('webhook', PRIVATE + 'cron-webhook-2035', header='X-Auth: ' + PRIVATE + 'cron-header',
+                     status_notifications={'enabled': True, 'interval': '6h'})
         self.channel('wecom', 'cron-wecom', status_notifications={'enabled': True, 'interval': '1h'})
+        names = ('feishu', 'dingtalk', 'webhook')
+        schedules = {'feishu': '*/15 * * * *', 'dingtalk': '*/30 * * * *',
+                     'webhook': '0 */6 * * *', 'wecom': '0 * * * *'}
         self.assert_rc(self.cmd(['--refresh-notification-cron']))
         cron = self.folder / 'cron'
         content = cron.read_text()
-        self.assertIn(f'*/15 * * * * {self.folder}/dog --send-status feishu >/dev/null 2>&1  # port-traffic-dog feishu\n', content)
-        self.assertIn(f'*/30 * * * * {self.folder}/dog --send-status dingtalk >/dev/null 2>&1  # port-traffic-dog dingtalk\n', content)
+        for name, schedule in schedules.items():
+            self.assertIn(f'{schedule} {self.folder}/dog --send-status {name} >/dev/null 2>&1  # port-traffic-dog {name}\n',
+                          content)
         self.assertIn(OTHER_CRON, content)
+        self.assertNotIn(PRIVATE, content)
         self.assertTrue((self.folder / 'shared-cron.lock').is_file())
         old = self.folder / 'old.sh'
         old.write_bytes(subprocess.check_output(['git', '-C', str(ROOT), 'show', f'{PREVIOUS}:port-traffic-dog.sh']))
-        names = ('feishu', 'dingtalk')
         state = {name: self.cfg()['notifications'][name] for name in names}
         self.assert_rc(self.cmd(['machine', '--reset-day', '15'], script=old))
+        self.assertEqual(self.cfg()['global']['machine_reset_day'], 15)
         self.assertEqual({name: self.cfg()['notifications'][name] for name in names}, state)
         self.assert_rc(self.cmd(['--refresh-notification-cron'], script=old))
-        downgraded = cron.read_text()
-        self.assertEqual(downgraded, ''.join(line for line in content.splitlines(keepends=True)
-                                             if not any(f'--send-status {name} ' in line for name in names)))
+        self.assertEqual(cron.read_text(), ''.join(line for line in content.splitlines(keepends=True)
+                                                   if not any(f'--send-status {name} ' in line for name in names)))
+        self.assert_rc(self.cmd(['--refresh-notification-cron']))
+        self.assertEqual(cron.read_text(), content)
+        self.assertEqual(self.requests, [])
         for script in (old, DOG):
             env = dict(self.env, DOG_NOTIFY_TEST_SCRIPT=str(script))
             env.pop('TRAFFIC_TOOLS_CRONTAB_LOCK_FILE')
@@ -530,9 +543,9 @@ class Webhooks(unittest.TestCase):
         self.assertIn('7. 钉钉设置', summary)
         secret = (PRIVATE + 'new-ding-secret').encode()
         transcript = self.menu_transcript([
-            ('请选择 [0-7]', b'7'), ('请选择 [0-8]', b'7'),
+            ('请选择 [0-', b'7'), ('请选择 [0-8]', b'7'),
             ('签名密钥（回车保留）: ', secret),
-            ('请选择 [0-8]', b'0'), ('请选择 [0-7]', b'0'),
+            ('请选择 [0-8]', b'0'), ('请选择 [0-', b'0'),
         ])
         self.assertIn('6. 飞书设置', transcript)
         self.assertIn('7. 钉钉设置', transcript)
@@ -540,11 +553,151 @@ class Webhooks(unittest.TestCase):
         self.assertNotIn(PRIVATE, transcript)
         self.assertEqual(self.cfg()['notifications']['dingtalk']['secret'], secret.decode())
 
+    def test_generic_webhook_events_headers_and_http_status(self):
+        plain = ThreadingHTTPServer(('127.0.0.1', 0), Recorder)
+        plain.fixture = self
+        thread = threading.Thread(target=plain.serve_forever, kwargs={'poll_interval': 0.02})
+        thread.start()
+        self.addCleanup(plain.server_close)
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(plain.shutdown)
+        self.env['PTD_NOTIFY_PLAIN_PORT'] = str(plain.server_port)
+        endpoint = f'http://127.0.0.1:{plain.server_port}/{PRIVATE}generic-1597'
+        header = 'Authorization: Bearer ' + PRIVATE + 'bearer-header'
+        self.select_generic_endpoint(endpoint, header)
+        self.replies['/fixture-private-generic-1597'] = (204, b'', 0)
+        self.assert_rc(self.cmd(['notify', 'test', 'webhook']))
+        self.assert_generic_event(self.requests[-1], 'test', 'info', '测试消息', '端口流量狗测试消息')
+        expected = self.cmd(['status'])
+        self.assert_rc(expected)
+        self.assert_rc(self.cmd(['--send-status', 'webhook']))
+        report = self.assert_generic_event(self.requests[-1], 'status', 'info', '状态报告', '状态: 监控中')
+        self.assertEqual(report['text'], expected.stdout.decode().rstrip('\n'))
+        nft = self.folder / 'nft.json'
+        saved = nft.read_bytes()
+        nft.write_text('{"nftables": []}')
+        self.assert_rc(self.cmd(['--send-status', 'webhook']), 2)
+        self.assert_generic_event(self.requests[-1], 'status', 'warning', '状态报告', '流量读取失败')
+        nft.write_bytes(saved.replace(b'40960', b'46080'))
+        self.assert_rc(self.functions('quota_alerts_tick'))
+        self.assert_generic_event(self.requests[-2], 'quota_warning', 'warning', '配额提前告警 80%', '已达 80%')
+        self.assert_generic_event(self.requests[-1], 'quota_warning', 'critical', '配额提前告警 90%', '已达 90%')
+        for code, response, rc in [(204, b'', 0), (200, b'plain receiver reply', 0),
+                                   (299, b'{"errcode":9}', 0), (302, b'', 1), (503, b'{"code":0}', 1)]:
+            with self.subTest(code=code):
+                self.replies['/fixture-private-generic-1597'] = (code, response, 0)
+                before = len(self.requests)
+                self.assert_rc(self.cmd(['notify', 'test', 'webhook']), rc)
+                self.assertEqual(len(self.requests), before + 1)
+        log = (self.config.parent / 'logs' / 'notification.log').read_text()
+        self.assertNotIn(PRIVATE, log)
+        self.assertIn('…1597', log)
+        self.assertIn('HTTP 503', log)
+
+    def select_generic_endpoint(self, endpoint, header):
+        self.assert_rc(self.cmd(['notify', 'webhook', '--url', '-', '--header', '-', '--enable'],
+                                f'{endpoint}\n{header}\n'.encode()))
+        state = self.cfg()['notifications']['webhook']
+        self.assertEqual((state['webhook_url'], state['header'], state['enabled']), (endpoint, header, True))
+        self.assertEqual(stat.S_IMODE(self.config.stat().st_mode), 0o600)
+
+    def assert_generic_event(self, request, event, level, title, text):
+        path, headers, raw = request
+        self.assertEqual(path, '/fixture-private-generic-1597')
+        self.assertEqual(headers.get('Authorization'), 'Bearer ' + PRIVATE + 'bearer-header')
+        self.assertEqual(headers['Content-Type'], 'application/json')
+        value = json.loads(raw)
+        self.assertEqual(set(value), {'source', 'version', 'host', 'event', 'level', 'title', 'text', 'time'})
+        expected_version = self.cmd(['--version']).stdout.decode().strip().split()[-1].lstrip('v')
+        self.assertEqual((value['source'], value['version'], value['host']),
+                         ('port-traffic-dog', expected_version, 'node.example.invalid'))
+        self.assertEqual((value['event'], value['level'], value['title']), (event, level, title))
+        self.assertIn(text, value['text'])
+        self.assertEqual(datetime.fromisoformat(value['time']).utcoffset(), timedelta(hours=8))
+        return value
+
+    def test_generic_header_validation_preserves_credentials_and_transport(self):
+        endpoint = self.url(PRIVATE + 'generic-1597')
+        header = 'Authorization: Bearer ' + PRIVATE + 'bearer-header'
+        self.select_generic_endpoint(endpoint, header)
+        original = self.config.read_bytes()
+        for bad in ('No-colon', 'Without Space: bad\rvalue', 'Bad Name: x', 'Host: example.invalid',
+                    'CONTENT-TYPE: text/plain', 'Content-Length: 0', 'Transfer-Encoding: chunked',
+                    'Expect: 100-continue', 'Connection: close', 'Proxy-Authorization: x'):
+            with self.subTest(name=bad.split(':', 1)[0]):
+                self.assert_rc(self.cmd(['notify', 'webhook', '--header', '-', '--disable'], f'{bad}\n'.encode()), 2)
+                self.assertEqual(self.config.read_bytes(), original)
+        self.assert_rc(self.cmd(['notify', 'webhook', '--header', header]), 2)
+        self.assertEqual(self.config.read_bytes(), original)
+        self.replies['/fixture-private-generic-1597'] = (200, b'{}', 0)
+        injection_shaped = 'X-Synthetic: a"\\b'
+        self.assert_rc(self.cmd(['notify', 'webhook', '--header', '-'], f'{injection_shaped}\n'.encode()))
+        self.assert_rc(self.cmd(['notify', 'test', 'webhook']))
+        self.assertEqual(self.requests[-1][1]['X-Synthetic'], 'a"\\b')
+        self.assert_rc(self.cmd(['notify', 'webhook', '--header', '-'], b'\n'))
+        self.assert_rc(self.cmd(['notify', 'test', 'webhook']))
+        self.assertNotIn('X-Synthetic', self.requests[-1][1])
+
+    def test_generic_webhook_menu_masks_header_and_warns_on_plain_http(self):
+        self.channel('webhook', 'unused')
+        self.data['notifications']['webhook']['webhook_url'] = 'http://example.invalid/' + PRIVATE + 'hook-2468'
+        self.save()
+        summary = self.menu_transcript([('请选择 [0-', b'0')])
+        self.assertIn('6. 飞书设置', summary)
+        self.assertIn('7. 钉钉设置', summary)
+        self.assertIn('8. 通用 Webhook 设置', summary)
+        header = ('Authorization: Bearer ' + PRIVATE + 'ui-hidden').encode()
+        transcript = self.menu_transcript([
+            ('请选择 [0-8]', b'8'), ('请选择 [0-7]', b'7'),
+            ('自定义请求头（回车保留）: ', header),
+            ('请选择 [0-7]', b'0'), ('请选择 [0-8]', b'0'),
+        ])
+        self.assertIn('HTTP 明文传输', transcript)
+        self.assertIn('…2468', transcript)
+        self.assertNotIn(PRIVATE, transcript)
+        self.assertEqual(self.cfg()['notifications']['webhook']['header'], header.decode())
+
+    def test_generic_quota_retries_only_failed_channel(self):
+        self.channel('webhook', 'generic-retry', status_notifications={'enabled': True, 'interval': '6h'})
+        self.assert_rc(self.cmd(['notify', 'webhook', '--url', '-'], b'\n'))
+        cron = self.folder / 'cron'
+        self.assertNotIn(' --send-status webhook ', cron.read_text())
+        self.assert_rc(self.cmd(['--send-status', 'webhook']))
+        self.assert_rc(self.cmd(['notify', 'test', 'webhook']), 1)
+        self.assert_rc(self.functions('quota_alerts_tick'))
+        self.assertEqual(self.cfg()['notifications']['quota_alerts']['state'], {})
+        self.assertEqual(self.requests, [])
+        check = self.cmd(['--self-check'])
+        self.assert_rc(check, 1)
+        self.assertIn('通用 Webhook已开启但未设置 Webhook 或地址无效'.encode(), check.stdout)
+
+        self.data = self.cfg()
+        self.channel('feishu', 'generic-other')
+        self.replies['/generic-retry'] = (503, b'{}', 0)
+        self.assert_rc(self.cmd(['notify', 'webhook', '--url', '-'], f'{self.url("generic-retry")}\n'.encode()))
+        self.assertIn(' --send-status webhook ', cron.read_text())
+        self.assert_rc(self.functions('quota_alerts_tick'), 1)
+        self.assertCountEqual([path for path, _, _ in self.requests], ['/generic-other', '/generic-retry'])
+        state = self.cfg()['notifications']['quota_alerts']['state']['m1']['sent']
+        self.assertIsNotNone(state['feishu']['80'])
+        self.assertNotIn('80', state.get('webhook', {}))
+        self.replies['/generic-retry'] = (204, b'', 0)
+        self.assert_rc(self.functions('quota_alerts_tick'))
+        self.assertEqual(len(self.requests), 3)
+        self.assertEqual(self.requests[-1][0], '/generic-retry')
+        self.assert_rc(self.cmd(['notify', 'webhook', '--url', '-'], b'\n'))
+        self.assertNotIn(' --send-status webhook ', cron.read_text())
+        self.assert_rc(self.cmd(['--send-status', 'webhook']))
+        self.assert_rc(self.cmd(['notify', 'test', 'webhook']), 1)
+        self.assert_rc(self.functions('quota_alerts_tick'))
+        self.assertEqual(len(self.requests), 3)
+
     def test_export_keeps_migration_credentials_in_private_archive(self):
         endpoint = PRIVATE + 'export-address-9876'
         self.channel('feishu', endpoint, secret=FEISHU_SECRET)
         self.channel('dingtalk', PRIVATE + 'ding-address-2233', secret=PRIVATE + 'ding-secret')
         self.channel('wecom', PRIVATE + 'wecom-address-5432')
+        self.channel('webhook', PRIVATE + 'export-webhook-5478', header='X-Auth: ' + PRIVATE + 'export-header')
         result = self.functions('export_config "$PTD_NOTIFY_TMP"')
         self.assert_rc(result)
         archive, = self.folder.glob('port-traffic-dog-config-*.tar.gz')

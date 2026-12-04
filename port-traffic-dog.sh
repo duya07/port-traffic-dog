@@ -1215,13 +1215,15 @@ default_config_json() {
                       status_notifications: { enabled: false, interval: "1h" } },
             dingtalk: { enabled: false, webhook_url: "", server_name: "", secret: "", keyword: "",
                         status_notifications: { enabled: false, interval: "1h" } },
+            webhook: { enabled: false, webhook_url: "", server_name: "", header: "",
+                       status_notifications: { enabled: false, interval: "1h" } },
             quota_alerts: { enabled: true, thresholds: [80, 90], state: {} }
         }
     }'
 }
 
 # 渠道标识同时用于调度、发送和配额档位。
-readonly -a NOTIFICATION_CHANNELS=(telegram wecom feishu dingtalk)
+readonly -a NOTIFICATION_CHANNELS=(telegram wecom feishu dingtalk webhook)
 readonly WEBHOOK_URL_JQ='
     def webhook_url_ok($channel):
         type == "string" and (test("[\\x00-\\x20\\x7f]") | not) and
@@ -1229,6 +1231,12 @@ readonly WEBHOOK_URL_JQ='
          else startswith("https://") end) and
         test("\\Ahttps?://(?:\\[[0-9A-Fa-f:.]+(?:%[A-Za-z0-9_.-]+)?\\]|[^/:?\\[\\]@#\\\\]+)(?::[0-9]{1,5})?(?:[/?][^#]*)?\\z");
     def webhook_keyword_ok: type == "string" and length <= 32 and (test("[\\x00-\\x1f\\x7f]") | not);
+    def webhook_header_ok:
+        type == "string" and (. == "" or (
+          test("\\A[!#$%&\u0027*+.^_`|~0-9A-Za-z-]+: [^\\x00-\\x1f\\x7f]+\\z") and
+          (split(":")[0] | ascii_downcase |
+           (startswith("proxy-") or IN("host", "content-type", "content-length", "transfer-encoding",
+              "expect", "connection", "upgrade", "trailer", "te", "keep-alive")) | not)));
 '
 
 # jq 程序：校验 schema 2 配置。输出错误字符串数组，空数组表示通过。
@@ -1243,6 +1251,8 @@ readonly CONFIG_VALIDATOR_JQ="$WEBHOOK_URL_JQ"'
        (if .secret != null and (.secret | type != "string" or (explode | index(0) != null))
         then "\($channel) 签名密钥无效" else empty end),
        (if .keyword != null and (.keyword | webhook_keyword_ok | not) then "\($channel) 关键词无效" else empty end),
+        (if $channel == "webhook" and .header != null and (.header | webhook_header_ok | not)
+         then "通用 Webhook 自定义请求头无效" else empty end),
        (if .status_notifications != null and (.status_notifications | type) != "object"
         then "\($channel) 定时报告配置无效"
         elif .status_notifications.enabled != null and (.status_notifications.enabled | type) != "boolean"
@@ -1326,11 +1336,11 @@ else
     (if ((.global.next_monitor_id // 1) | type) != "number" then "global.next_monitor_id 无效" else empty end),
     (if (.global // {} | has("machine_reset_day")) and ((.global.machine_reset_day | day_ok) | not)
      then "global.machine_reset_day 无效（1-31 整数）" else empty end),
-    (.notifications // {} | to_entries[] | select(.key | IN("telegram","wecom","feishu","dingtalk")) |
+    (.notifications // {} | to_entries[] | select(.key | IN("telegram","wecom","feishu","dingtalk","webhook")) |
       .key as $c | .value |
       (if ((.enabled // false) | type) != "boolean" then "\($c) 开关无效" else empty end),
       (if ((.status_notifications.interval // "1h") | interval_ok) | not then "\($c) 推送周期无效" else empty end),
-      (if $c == "feishu" or $c == "dingtalk" then webhook_errors($c) else empty end)),
+      (if ($c | IN("feishu","dingtalk","webhook")) then webhook_errors($c) else empty end)),
     (.notifications.telegram // {} | telegram_errors),
      (.notifications.quota_alerts | quota_alert_errors)
   ]
@@ -5200,7 +5210,7 @@ menu_notify_monitors() {
 manage_notification_channel() {
     local c="$1" title choice v chat base interval rc ids last=6 display action width address_width
     title=$(notification_channel_name "$c")
-    if webhook_supports_signing "$c"; then last=8; fi
+    if webhook_supports_signing "$c"; then last=8; elif [ "$c" = webhook ]; then last=7; fi
     while true; do
         ui_title "$title 通知"
         ui_kv "通道" "$(channel_enabled "$c" && echo 已开启 || echo 未开启)"
@@ -5220,6 +5230,10 @@ manage_notification_channel() {
                 ui_kv '地址' ''
                 printf '  %s\n' "$(ui_truncate "$display" "$((width + 10))")"
             fi
+            if [ "$c" = webhook ]; then
+                ui_kv '请求头' "$(jq -r '.notifications.webhook.header | if type == "string" and length > 0 then "已设置" else "未设置" end' "$CONFIG_FILE")"
+                if [[ "$display" == http://* ]]; then ui_note 'HTTP 明文传输'; fi
+            fi
             if webhook_supports_signing "$c"; then
                 ui_kv '签名' "$(jq -r --arg c "$c" '.notifications[$c].secret | if type == "string" and length > 0 then "已设置" else "未设置" end' "$CONFIG_FILE")"
                 ui_kv '关键词' "$(ui_truncate "$(cfg ".notifications.${c}.keyword // \"未设置\"")" "$width")"
@@ -5229,11 +5243,12 @@ manage_notification_channel() {
         if [ "$c" = telegram ]; then ui_option 1 "设置 Bot Token 与接收者"; else ui_option 1 "设置 Webhook 地址"; fi
         ui_option 2 "设置服务器名称"
         ui_option 3 "开关定时报告并设置周期"
-        if webhook_supports_signing "$c"; then ui_option 4 '发送测试消息'; else ui_option 4 '立即发送一次测试报告'; fi
+        if webhook_channel "$c" && [ "$c" != wecom ]; then ui_option 4 '发送测试消息'; else ui_option 4 '立即发送一次测试报告'; fi
         [ "$c" != telegram ] || ui_option 5 "切换 API 线路"
         if webhook_channel "$c" && ! channel_enabled "$c"; then action='开启'; else action='关闭'; fi
         ui_option 6 "${action}此通道"
-        if webhook_supports_signing "$c"; then ui_option 7 '设置签名密钥'; ui_option 8 '设置关键词'; fi
+        if webhook_supports_signing "$c"; then ui_option 7 '设置签名密钥'; ui_option 8 '设置关键词'
+        elif [ "$c" = webhook ]; then ui_option 7 '设置自定义请求头'; fi
         ui_rule
         ui_option 0 "返回"
         ui_prompt "$last" choice || return 0
@@ -5305,6 +5320,13 @@ manage_notification_channel() {
                     config_update ".notifications.${c}.enabled = false" && cron_sync || true
                 fi ;;
             7)
+                if [ "$c" = webhook ]; then
+                    IFS= read -r -s -p ' 自定义请求头（回车保留）: ' v || return 0
+                    printf '\n'
+                    [ -n "$v" ] || continue
+                    webhook_save_configuration "$c" header "$v" && echo -e "${GREEN}已保存${NC}"
+                    continue
+                fi
                 webhook_supports_signing "$c" || continue
                 IFS= read -r -s -p ' 签名密钥（回车保留）: ' v || return 0
                 printf '\n'
@@ -5341,6 +5363,7 @@ manage_notifications() {
         ui_kv "企业微信" "$(channel_summary wecom)"
         ui_webhook_summary feishu
         ui_webhook_summary dingtalk
+        ui_webhook_summary webhook
         ui_kv "推送范围" "$(notify_scope_summary)"
         if [ "$(cfg '.notifications.quota_alerts.enabled != false')" = true ]; then
             alerts="已开启"
@@ -5355,9 +5378,10 @@ manage_notifications() {
         ui_option 5 "配额提前告警（${alerts}，切换）"
         ui_option 6 '飞书设置'
         ui_option 7 '钉钉设置'
+        ui_option 8 '通用 Webhook 设置'
         ui_rule
         ui_option 0 "返回"
-        ui_prompt 7 choice || return 0
+        ui_prompt 8 choice || return 0
         case "$choice" in
             1) manage_notification_channel telegram ;;
             2) manage_notification_channel wecom ;;
@@ -5368,6 +5392,7 @@ manage_notifications() {
             5) config_update '.notifications.quota_alerts.enabled = (.notifications.quota_alerts.enabled == false)' ;;
             6) manage_notification_channel feishu ;;
             7) manage_notification_channel dingtalk ;;
+            8) manage_notification_channel webhook ;;
             0|"") return 0 ;;
         esac
     done
@@ -5376,7 +5401,7 @@ manage_notifications() {
 # ── Webhook 通知 ─────────────────────────────────────────────────────
 
 webhook_channel() {
-    case "$1" in wecom|feishu|dingtalk) return 0 ;; *) return 1 ;; esac
+    case "$1" in wecom|feishu|dingtalk|webhook) return 0 ;; *) return 1 ;; esac
 }
 
 webhook_supports_signing() {
@@ -5389,6 +5414,7 @@ notification_channel_name() {
         wecom) printf '企业微信' ;;
         feishu) printf '飞书' ;;
         dingtalk) printf '钉钉' ;;
+        webhook) printf '通用 Webhook' ;;
     esac
 }
 
@@ -5474,12 +5500,28 @@ webhook_text_payload() {
         else longest_prefix(0; $text | length) as $end_at | ($text[:$end_at] + $suffix) | payload end'
 }
 
+webhook_event_payload() {
+    local text="$1" event="$2" level="$3" title="$4" host="$5" now
+    now=$(beijing_date '+%Y-%m-%dT%H:%M:%S+08:00') || return 1
+    printf '%s\0%s\0%s\0%s\0%s\0%s\0.' "$text" "$event" "$level" "$title" "$host" "$now" |
+        jq -Rsc --arg version "$SCRIPT_VERSION" 'split("\u0000") as $fields |
+            {source:"port-traffic-dog", version:$version, host:$fields[4], event:$fields[1],
+             level:$fields[2], title:$fields[3], text:$fields[0], time:$fields[5]}'
+}
+
 webhook_post() {
-    local channel="$1" url="$2" payload="$3" display="$4" title response http body
+    local channel="$1" url="$2" payload="$3" display="$4" header="${5:-}" title response http body
+    local protocols='=https'
+    [ "$channel" != webhook ] || protocols='=http,https'
     title=$(notification_channel_name "$channel")
     url=${url//\\/\\\\}
     url=${url//\"/\\\"}
-    if ! response=$(printf 'url = "%s"\n' "$url" | curl -q -sS -K - --globoff --proto '=https' \
+    header=${header//\\/\\\\}
+    header=${header//\"/\\\"}
+    if ! response=$({
+        printf 'url = "%s"\n' "$url"
+        if [ -n "$header" ]; then printf 'header = "%s"\n' "$header"; fi
+    } | curl -q -sS -K - --globoff --proto "$protocols" \
         --connect-timeout "$NOTIFY_CONNECT_TIMEOUT" --max-time 10 \
         -H 'Content-Type: application/json' --data-binary @/dev/fd/3 \
         --write-out $'\n%{http_code}' 3< <(printf '%s' "$payload") 2>/dev/null); then
@@ -5493,7 +5535,7 @@ webhook_post() {
         return 1
     fi
     body=${response%$'\n'*}
-    if ! jq -se --arg c "$channel" '
+    if [ "$channel" != webhook ] && ! jq -se --arg c "$channel" '
         length == 1 and (.[0] | type == "object" and
           if $c == "feishu" then if has("code") then .code == 0 else .StatusCode == 0 end
           else .errcode == 0 end)' <<< "$body" >/dev/null 2>&1; then
@@ -5504,11 +5546,21 @@ webhook_post() {
 }
 
 webhook_send() {
-    local channel="$1" text="$2" settings url display keyword secret timestamp='' signature='' payload
+    local channel="$1" text="$2" settings url display keyword secret timestamp='' signature='' payload header
     settings=$(jq -ce --arg c "$channel" "$WEBHOOK_URL_JQ"'
         .notifications[$c] | select(.webhook_url | webhook_url_ok($c))' "$CONFIG_FILE" 2>/dev/null) || return 1
     url=$(jq -r '.webhook_url' <<< "$settings") || return 1
     display=$(webhook_mask_url "$url")
+    if [ "$channel" = webhook ]; then
+        if ! header=$(jq -er "$WEBHOOK_URL_JQ"'
+            .header | if . == null then "" else select(webhook_header_ok) end' <<< "$settings" 2>/dev/null); then
+            log_notification "通用 Webhook 发送失败（$display，自定义请求头无效）"
+            return 1
+        fi
+        payload=$(webhook_event_payload "$text" "$3" "$4" "$5" "$(channel_server_name "$channel")") || return 1
+        webhook_post "$channel" "$url" "$payload" "$display" "$header"
+        return
+    fi
     if webhook_supports_signing "$channel"; then
         keyword=$(jq -r '.keyword // ""' <<< "$settings") || return 1
         # 保留从已有 JSON 读取的签名密钥尾部换行。
@@ -5539,7 +5591,13 @@ webhook_save_configuration() {
             webhook_url)
                 if [ -n "$value" ] && ! printf '%s' "$value" | jq -Rse --arg c "$channel" \
                     "$WEBHOOK_URL_JQ webhook_url_ok(\$c)" >/dev/null 2>&1; then
-                    printf 'Webhook 地址无效，须使用 HTTPS。\n' >&2
+                    if [ "$channel" = webhook ]; then printf 'Webhook 地址无效，须使用 HTTP 或 HTTPS。\n' >&2
+                    else printf 'Webhook 地址无效，须使用 HTTPS。\n' >&2; fi
+                    return 2
+                fi ;;
+            header)
+                if ! printf '%s' "$value" | jq -Rse "$WEBHOOK_URL_JQ webhook_header_ok" >/dev/null 2>&1; then
+                    printf '自定义请求头无效，须为一行 Name: Value，不可覆盖传输字段。\n' >&2
                     return 2
                 fi ;;
             secret)
@@ -5591,11 +5649,14 @@ cli_webhook_notify() {
     while [ "$#" -gt 0 ]; do
         flag="$1"
         case "$flag" in
-            --url|--secret)
+            --url|--secret|--header)
                 [ "${2:-}" = '-' ] || { printf '凭据参数须用 - 从标准输入逐行读取。\n' >&2; return 2; }
                 if [ "$flag" = --secret ]; then
                     webhook_supports_signing "$channel" || { printf '此渠道不使用签名密钥。\n' >&2; return 2; }
                     field=secret
+                elif [ "$flag" = --header ]; then
+                    [ "$channel" = webhook ] || { printf '仅通用 Webhook 支持自定义请求头。\n' >&2; return 2; }
+                    field=header
                 else field=webhook_url; fi
                 value=''
                 if [ -t 0 ]; then
@@ -7261,9 +7322,10 @@ ${SCRIPT_NAME} v${SCRIPT_VERSION}
                                   网卡每月重置日 1-31，日记录保存 31-3650 天
                                   保存天数同时用于监控项日统计
       dog telegram --chat-ids 'ID1,ID2'   设置最多 10 个接收者（逗号或空格分隔）
-      dog notify <feishu|dingtalk|wecom> [--url -] [--enable|--disable]
-          飞书和钉钉另支持 --secret - 和 --keyword 词。凭据从标准输入逐行读取。
-      dog notify test <feishu|dingtalk|wecom>  发送测试消息
+      dog notify <feishu|dingtalk|webhook|wecom> [--url -] [--enable|--disable]
+          飞书和钉钉支持 --secret - 和 --keyword 词，通用 Webhook 支持 --header -。
+          凭据从标准输入逐行读取。
+      dog notify test <feishu|dingtalk|webhook|wecom>  发送测试消息
       dog add <端口> [--remark R]  添加监控项；"80,443" 为一项，"80;443" 为两项，"8000-8010" 为端口段
       dog edit <ID|端口> [选项]    修改监控项：
           --add P,P   --del P,P   --set P,P        增加 / 删除 / 整组替换端口（流量连续）
