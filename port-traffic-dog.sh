@@ -6900,17 +6900,26 @@ _menu_monitor_header() {
     ui_kv "监控项" "$1 $(monitor_label "$1")"
 }
 
+menu_sync_monitor_schedule() {
+    local result="$1" output
+    if ! output=$(cron_sync 2>&1) && [ -n "$result" ]; then
+        printf '%b%s%b\n' "$YELLOW" "$(ui_wrap "$result，但定时任务没有更新。请运行 dog --repair 修复。" 0)" "$NC"
+    elif [ -n "$output" ]; then
+        printf '%s\n' "$output" >&2
+    fi
+}
+
 menu_add_monitor() {
-    local input units unit remark id="" added=0
+    local input units unit remark id="" added=0 result=''
     ui_title "添加监控项"
     show_listening_ports
     echo
-    ui_note "逗号把多个端口组合成一个监控项（共享统计/配额/限速）；分号分隔多个监控项；- 表示端口段"
-    ui_note "例：80,443 为一个监控项；80,443;8080-8090 为两个监控项"
-    read -r -p " 端口（回车取消）: " input || return 0
+    ui_note "$(ui_wrap '一个监控项可以包含多个端口，它们共用统计、配额和限速。' 2)"
+    ui_note "$(ui_wrap '写法：8080-8090 是一段端口；80,443 是一个监控项；用分号分开就是多个，如 80,443;8080-8090。' 2)"
+    read -r -p " 端口（1-65535，回车取消）: " input || return 0
     [ -n "$input" ] || return 0
     parse_monitor_units "$input" units || return 1
-    read -r -p " 备注（可留空）: " remark || return 0
+    read -r -p " 备注（最多 64 个字符，可留空）: " remark || return 0
     for unit in "${units[@]}"; do
         if id=$(monitor_add "$unit" "$remark"); then
             echo -e "${GREEN}已添加 $id：$unit${NC}"
@@ -6919,8 +6928,9 @@ menu_add_monitor() {
             echo -e "${RED}添加 $unit 失败${NC}"
         fi
     done
-    cron_sync || true
-    if [ "${#units[@]}" -eq 1 ] && [ "$added" -eq 1 ] && confirm " 现在设置配额与自动重置"; then
+    [ "$added" -eq 0 ] || result='已添加'
+    menu_sync_monitor_schedule "$result"
+    if [ "${#units[@]}" -eq 1 ] && [ "$added" -eq 1 ] && confirm " 现在设置配额和自动重置？"; then
         menu_quota_for "$id"
     fi
 }
@@ -6931,38 +6941,40 @@ menu_edit_ports() {
     id=$(select_monitor "要修改的监控项") || return 0
     while monitor_exists "$id"; do
         _menu_monitor_header "$id"
-        ui_kv "当前成员" "$(monitor_ports_csv "$id")"
+        ui_kv "当前端口" "$(monitor_ports_csv "$id")"
         echo
-        ui_option 1 "添加端口/端口段（流量继续累计）"
-        ui_option 2 "删除端口（已统计流量保留在本项）"
-        ui_option 3 "整组替换端口"
-        ui_option 4 "拆出部分端口为新监控项（新项从 0 开始计）"
-        ui_option 5 "把本项合并到另一个监控项（流量相加）"
+        ui_option 1 "添加端口（已统计的流量继续累计）"
+        ui_option 2 "删除端口（已统计的流量留在本项）"
+        ui_option 3 "替换全部端口"
+        ui_option 4 "拆出部分端口作为新监控项（新项从 0 开始计）"
+        ui_option 5 "并入另一个监控项（流量相加）"
         ui_rule
         ui_option 0 "返回"
         ui_prompt 5 choice || return 0
         case "$choice" in
-            1) read -r -p " 要添加的端口（逗号分隔）: " input || return 0
+            1) read -r -p " 要添加的端口（如 8080 或 8080-8090，多个用逗号分开）: " input || return 0
                [ -n "$input" ] && input=$(parse_port_list "$input" | paste -sd,) && monitor_edit_ports "$id" "$input" "" "" &&
                    echo -e "${GREEN}已更新：$(monitor_ports_csv "$id")${NC}" ;;
-            2) read -r -p " 要删除的成员（逗号分隔，端口段按原样写）: " input || return 0
+            2) read -r -p " 要删除的端口（端口段要写完整，如 8080-8090；多个用逗号分开）: " input || return 0
                [ -n "$input" ] && input=$(parse_port_list "$input" | paste -sd,) && monitor_edit_ports "$id" "" "$input" "" &&
                    echo -e "${GREEN}已更新：$(monitor_ports_csv "$id")${NC}" ;;
-            3) read -r -p " 新的完整端口列表: " input || return 0
-               [ -n "$input" ] && input=$(parse_port_list "$input" | paste -sd,) && monitor_edit_ports "$id" "" "" "$input" &&
+            3) read -r -p " 新的端口列表，会替换现有全部端口（如 80,443）: " input || return 0
+               [ -n "$input" ] && input=$(parse_port_list "$input" | paste -sd,) || continue
+               confirm " 确认把端口替换为 $input？" || continue
+               monitor_edit_ports "$id" "" "" "$input" &&
                    echo -e "${GREEN}已更新：$(monitor_ports_csv "$id")${NC}" ;;
-            4) read -r -p " 要拆出的成员（逗号分隔）: " input || return 0
+            4) read -r -p " 要拆出的端口（多个用逗号分开）: " input || return 0
                [ -n "$input" ] || continue
                input=$(parse_port_list "$input" | paste -sd,) || continue
                read -r -p " 新监控项备注（可留空）: " remark || return 0
-               copy=""; confirm " 新项是否复制本项的配额、重置策略和到期日" && copy=copy
+               copy=""; confirm " 新监控项沿用本项的配额、自动重置和到期日吗？选 N 则都不设置" && copy=copy
                if target=$(monitor_split "$id" "$input" "$remark" "$copy"); then
-                   echo -e "${GREEN}已拆出新监控项 $target${NC}"
+                   printf '%b%s%b\n' "$GREEN" "$(ui_wrap "已拆出新监控项 $target：$(monitor_ports_csv "$target")" 0)" "$NC"
                fi ;;
             5) target=$(select_monitor "合并到哪个监控项") || continue
-               [ "$target" != "$id" ] || { echo -e "${RED}不能合并到自身${NC}"; continue; }
-               echo "将把 $id 的端口与流量并入 $target，$id 的配额/限速/到期设置作废，以 $target 为准。"
-               confirm " 确认合并" || continue
+               [ "$target" != "$id" ] || { echo -e "${RED}不能并入它自己，请选另一个监控项。${NC}"; continue; }
+                printf '%s\n' "$(ui_wrap "将把 $id 的端口和流量并入 $target。$id 的配额、限速和到期日不再保留，以 $target 的为准。" 0)"
+               confirm " 确认合并？" || continue
                if monitor_merge "$id" "$target"; then
                    echo -e "${GREEN}已合并到 $target${NC}"
                    return 0
@@ -6973,12 +6985,15 @@ menu_edit_ports() {
 }
 
 menu_remove_monitor() {
-    local id
+    local id result=''
     ui_title "删除监控项"
     id=$(select_monitor "要删除的监控项") || return 0
-    confirm " 确认删除 $id（$(monitor_label "$id")）及其统计、配额、限速与到期设置" || return 0
-    monitor_remove "$id" && echo -e "${GREEN}已删除 $id${NC}"
-    cron_sync || true
+    confirm " 确认删除 $id（$(monitor_label "$id")）？它的统计、配额、限速和到期日会一起删除，不能恢复" || return 0
+    if monitor_remove "$id"; then
+        echo -e "${GREEN}已删除 $id${NC}"
+        result='已删除'
+    fi
+    menu_sync_monitor_schedule "$result"
 }
 
 menu_quota_for() {

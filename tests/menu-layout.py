@@ -376,7 +376,7 @@ def main():
 
         _, env = new_state(temp, 'edit')
         text = plain(capture(100, env, wrapper, (b'2\n', b'1\n', b'0\n', b'0\n')))
-        assert '当前成员  7023,7031,7032,7082' in text and '请选择 [0-5]' in text and ' 修改端口' in text, text[-2000:]
+        assert '当前端口  7023,7031,7032,7082' in text and '请选择 [0-5]' in text and ' 修改端口' in text, text[-2000:]
         cases['edit-menu'] = {'passed': True}
 
         # 菜单动作失败（导入不存在的文件）只提示并回到菜单；2.0.0 中 set -e 会直接结束脚本（rc=1）。

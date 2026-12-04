@@ -315,6 +315,8 @@ bash "$ROOT/tests/v2/review-2.2.sh"
 eq "2.2 复核回归" "$?" 0
 bash "$ROOT/tests/v2/features-2.2.sh"
 eq "2.2 新功能回归" "$?" 0
+bash "$ROOT/tests/v2/menu-actions.sh"
+eq "主菜单操作回归" "$?" 0
 bash "$ROOT/tests/v2/quota-alerts.sh"
 eq "2.2 配额提前告警" "$?" 0
 
