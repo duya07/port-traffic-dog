@@ -373,7 +373,7 @@ telegram_route_label() {
     if [ "$(cfg '.notifications.telegram.api_route // "official"')" = custom ]; then
         echo "自定义 $(cfg '.notifications.telegram.custom_api_base // ""')"
     else
-        echo "官方 api.telegram.org"
+        echo "直连 Telegram 官方服务器"
     fi
 }
 
@@ -386,7 +386,7 @@ notify_scope_summary() {
     off=$(jq -r '[.monitors | to_entries[] | select(.value.notify == false) | .key] |
         sort_by(ltrimstr("m") | tonumber) | join(", ")' "$CONFIG_FILE")
     if [ "$on" -eq "$total" ]; then echo "全部 $total 个监控项"
-    elif [ "$on" -eq 0 ]; then echo "0/$total 个监控项（全部关闭，不会发送报告）"
+    elif [ "$on" -eq 0 ]; then echo "0/$total 个监控项（都不推送，不发报告）"
     else echo "$on/$total 个监控项（不推送：$off）"; fi
 }
 
@@ -412,7 +412,7 @@ menu_notify_monitors() {
             printf '   %b%2d.%b %b %s  %s\n' "$CYAN" $((i + 1)) "$NC" "$box" "$(ui_pad "$id" "$idw")" \
                 "$(ui_truncate "$(monitor_label "$id")" 48)"
         done
-        read -r -p " 输入序号切换（可多个，如 1 3；a 全部推送，n 全部不推送；回车返回）: " input || return 0
+        read -r -p "$(ui_input_prompt '输入序号切换（可多个，如 1 3；a 全部推送，n 全部不推送；回车取消）')" input || return 0
         [ -n "${input//[[:space:]]/}" ] || return 0
         want=(); bad=""
         for id in "${ids[@]}"; do want[$id]=${cur[$id]}; done
@@ -430,7 +430,10 @@ menu_notify_monitors() {
                     fi ;;
             esac
         done
-        if [ -n "$bad" ]; then echo -e "${RED}无效输入：${bad# }（序号范围 1-$n），未做任何修改${NC}"; continue; fi
+        if [ -n "$bad" ]; then
+            printf '%b%s%b\n' "$RED" "$(ui_wrap "无法识别：${bad# }。序号只能是 1-$n，这次没有改动。" 0)" "$NC"
+            continue
+        fi
         changes=$(for id in "${ids[@]}"; do
                 [ "${want[$id]}" = "${cur[$id]}" ] || printf '%s\t%s\n' "$id" "${want[$id]}"
             done | jq -Rn '[inputs | split("\t") | {(.[0]): (.[1] == "true")}] | add // {}')
@@ -438,7 +441,7 @@ menu_notify_monitors() {
         if monitors_set_notify "$changes"; then
             echo -e "${GREEN}推送范围已更新：$(notify_scope_summary)${NC}"
             if ! has_notify_monitors && any_channel_status_enabled; then
-                echo -e "${YELLOW}所有监控项均已关闭推送，定时报告将不再发送（每次到点只在通知日志记一条）。${NC}"
+                printf '%b%s%b\n' "$YELLOW" "$(ui_wrap '所有监控项都设为不推送，定时报告不再发送。' 0)" "$NC"
             fi
         fi
     done
@@ -450,11 +453,11 @@ manage_notification_channel() {
     if webhook_supports_signing "$c"; then last=8; elif [ "$c" = webhook ]; then last=7; fi
     while true; do
         ui_title "$title 通知"
-        ui_kv "通道" "$(channel_enabled "$c" && echo 已开启 || echo 未开启)"
+        ui_kv "渠道" "$(channel_enabled "$c" && echo 已开启 || echo 未开启)"
         ui_kv "定时报告" "$(channel_status_enabled "$c" && echo "每 $(notification_interval_label "$(cfg ".notifications.${c}.status_notifications.interval // \"1h\"")")" || echo 关闭)"
         ui_kv "服务器名" "$(channel_server_name "$c")"
         if [ "$c" = telegram ]; then
-            ui_kv "API 线路" "$(telegram_route_label)"
+            ui_kv "连接方式" "$(ui_wrap "$(telegram_route_label)" 12)"
             while IFS= read -r chat; do ui_kv "接收者" "$(telegram_mask_chat_id "$chat")"; done < <(telegram_chat_ids)
         else
             display='未设置有效地址'
@@ -480,10 +483,10 @@ manage_notification_channel() {
         if [ "$c" = telegram ]; then ui_option 1 "设置 Bot Token 与接收者"; else ui_option 1 "设置 Webhook 地址"; fi
         ui_option 2 "设置服务器名称"
         ui_option 3 "开关定时报告并设置周期"
-        if webhook_channel "$c" && [ "$c" != wecom ]; then ui_option 4 '发送测试消息'; else ui_option 4 '立即发送一次测试报告'; fi
-        [ "$c" != telegram ] || ui_option 5 "切换 API 线路"
+        if webhook_channel "$c" && [ "$c" != wecom ]; then ui_option 4 '发送测试消息'; else ui_option 4 '立即发送一次定时报告'; fi
+        [ "$c" != telegram ] || ui_option 5 "设置连接方式"
         if webhook_channel "$c" && ! channel_enabled "$c"; then action='开启'; else action='关闭'; fi
-        ui_option 6 "${action}此通道"
+        ui_option 6 "${action}此渠道"
         if webhook_supports_signing "$c"; then ui_option 7 '设置签名密钥'; ui_option 8 '设置关键词'
         elif [ "$c" = webhook ]; then ui_option 7 '设置自定义请求头'; fi
         ui_rule
@@ -492,17 +495,25 @@ manage_notification_channel() {
         case "$choice" in
             1)
                 if [ "$c" = telegram ]; then
-                    read -r -p " Bot Token（回车不变）: " v || continue
+                    read -r -p "$(ui_input_prompt 'Bot Token（在 Telegram 找 @BotFather 创建机器人后获得；回车不变）')" v || continue
                     [ -n "$v" ] || v=$(cfg '.notifications.telegram.bot_token // ""')
-                    [ -n "$v" ] || { dog_error '请先设置 Bot Token'; continue; }
-                    read -r -p " 接收者（逗号或空格分隔，回车不变）: " chat || continue
+                    if [ -z "$v" ]; then
+                        printf '%b%s%b\n' "$RED" '还没有 Bot Token，请先填写。' "$NC" >&2
+                        log_notification '错误：请先设置 Bot Token'
+                        continue
+                    fi
+                    read -r -p "$(ui_input_prompt '接收者（Chat ID 或 @频道名，多个用逗号分开；回车不变）')" chat || continue
                     ids=null
                     if [ -n "$chat" ]; then
-                        ids=$(telegram_parse_chat_ids "$chat") || { dog_error 'Telegram 接收者无效'; continue; }
+                        ids=$(telegram_parse_chat_ids "$chat") || {
+                            printf '%b%s%b\n' "$RED" "$(ui_wrap '接收者格式不对：要填数字 Chat ID（群组以 -100 开头）或 @频道名。' 0)" "$NC" >&2
+                            log_notification '错误：Telegram 接收者无效'
+                            continue
+                        }
                     fi
                     with_dog_lock telegram_save_configuration_locked "$ids" "$v" true && echo -e "${GREEN}已保存${NC}"
                 else
-                    IFS= read -r -s -p ' Webhook 地址（回车保留）: ' v || return 0
+                    IFS= read -r -s -p ' Webhook 地址（回车不变）: ' v || return 0
                     printf '\n'
                     [ -n "$v" ] || continue
                     webhook_save_configuration "$c" webhook_url "$v" enabled true && echo -e "${GREEN}已保存${NC}"
@@ -511,10 +522,10 @@ manage_notification_channel() {
                 read -r -p " 服务器名称（留空则使用主机名）: " v || continue
                 config_update ".notifications.${c}.server_name = \$n" --arg n "$v" && echo -e "${GREEN}已保存${NC}" ;;
             3)
-                if channel_status_enabled "$c" && confirm " 定时报告已开启，是否关闭"; then
+                if channel_status_enabled "$c" && confirm " 定时报告已开启，要关闭吗？"; then
                     config_update ".notifications.${c}.status_notifications.enabled = false"
                 else
-                    interval=$(select_notification_interval) || { echo -e "${RED}无效选择${NC}"; continue; }
+                    interval=$(select_notification_interval) || { ui_menu_number_error 8; continue; }
                     config_update ".notifications.${c}.status_notifications = {enabled: true, interval: \$i}" --arg i "$interval"
                 fi
                 cron_sync || true ;;
@@ -526,26 +537,26 @@ manage_notification_channel() {
                     fi
                 fi
                 if has_monitors && ! has_notify_monitors; then
-                    echo -e "${YELLOW}所有监控项均已关闭推送，没有可发送的内容（通知管理 → 选择推送的监控项）${NC}"
+                    printf '%b%s%b\n' "$YELLOW" "$(ui_wrap '所有监控项都设为不推送，没有内容可发。可在 通知管理 → 3 里打开。' 0)" "$NC"
                     continue
                 fi
                 rc=0
                 send_status_report "$c" || rc=$?
                 case "$rc" in
-                    0) echo -e "${GREEN}发送成功${NC}" ;;
-                    2) echo -e "${YELLOW}读数失败，已发送告警，请运行 dog --self-check${NC}" ;;
-                    *) echo -e "${RED}发送失败，详见 $NOTIFY_LOG_FILE${NC}" ;;
+                    0) echo -e "${GREEN}已发出，平台返回成功。${NC}" ;;
+                    2) printf '%b%s%b\n' "$YELLOW" "$(ui_wrap '读取流量失败，已改发一条告警。运行 dog --self-check 查看原因。' 0)" "$NC" ;;
+                    *) printf '%b%s%b\n' "$RED" "$(ui_wrap '发送失败，原因见通知日志（通知管理 → 4）。' 0)" "$NC" ;;
                 esac ;;
             5)
                 [ "$c" = telegram ] || continue
-                ui_option 1 "官方 api.telegram.org"
-                ui_option 2 "自定义反代地址"
+                ui_option 1 "直连 Telegram 官方服务器"
+                ui_option 2 "通过自建转发地址（服务器连不上 Telegram 时用）"
                 read -r -p " 请选择 [1-2]: " v || continue
                 if [ "$v" = 2 ]; then
-                    read -r -p " API 基础地址（https://example.com）: " base || continue
+                    read -r -p "$(ui_input_prompt '转发地址（https:// 开头，如 https://tg.example.com）')" base || continue
                     base="${base%/}"
                     [[ "$base" =~ ^https:// ]] || [[ "$base" =~ ^http://(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?(/|$) ]] ||
-                        { echo -e "${RED}远程地址必须使用 https://${NC}"; continue; }
+                        { echo -e "${RED}转发地址要以 https:// 开头。${NC}"; continue; }
                     config_update '.notifications.telegram.api_route = "custom" | .notifications.telegram.custom_api_base = $b' --arg b "$base"
                 elif [ "$v" = 1 ]; then
                     config_update '.notifications.telegram.api_route = "official"'
@@ -562,7 +573,7 @@ manage_notification_channel() {
                 fi ;;
             7)
                 if [ "$c" = webhook ]; then
-                    IFS= read -r -s -p ' 自定义请求头（回车保留，输入 - 清除）: ' v || return 0
+                    IFS= read -r -s -p ' 自定义请求头（回车不变，输入 - 清除）: ' v || return 0
                     printf '\n'
                     [ -n "$v" ] || continue
                     [ "$v" != '-' ] || v=''
@@ -570,18 +581,19 @@ manage_notification_channel() {
                     continue
                 fi
                 webhook_supports_signing "$c" || continue
-                IFS= read -r -s -p ' 签名密钥（回车保留，输入 - 清除）: ' v || return 0
+                IFS= read -r -s -p "$(ui_input_prompt '签名密钥（机器人开了“加签”才需要；回车不变，输入 - 清除）')" v || return 0
                 printf '\n'
                 [ -n "$v" ] || continue
                 [ "$v" != '-' ] || v=''
                 webhook_save_configuration "$c" secret "$v" && echo -e "${GREEN}已保存${NC}" ;;
             8)
                 webhook_supports_signing "$c" || continue
-                IFS= read -r -p ' 关键词（回车保留，输入 - 清除）: ' v || return 0
+                IFS= read -r -p "$(ui_input_prompt '关键词（机器人设了“自定义关键词”才需要，会加在消息开头；回车不变，输入 - 清除）')" v || return 0
                 [ -n "$v" ] || continue
                 [ "$v" != '-' ] || v=''
                 webhook_save_configuration "$c" keyword "$v" && echo -e "${GREEN}已保存${NC}" ;;
             0|"") return 0 ;;
+            *) ui_menu_number_error "$last" ;;
         esac
     done
 }
@@ -606,18 +618,18 @@ manage_notifications() {
     while true; do
         ui_title "通知管理"
         for channel in "${NOTIFICATION_CHANNELS[@]}"; do ui_notification_summary "$channel"; done
-        ui_kv "推送范围" "$(notify_scope_summary)"
+        ui_kv "推送范围" "$(ui_wrap "$(notify_scope_summary)" 12)"
         if [ "$(cfg '.notifications.quota_alerts.enabled != false')" = true ]; then
-            alerts="已开启"
+            alerts="已开启（选这项关闭）"
         else
-            alerts="已关闭"
+            alerts="已关闭（选这项开启）"
         fi
         echo
         ui_option 1 "Telegram 设置"
         ui_option 2 "企业微信设置"
         ui_option 3 "选择推送的监控项"
         ui_option 4 "查看通知日志"
-        ui_option 5 "配额提前告警（${alerts}，切换）"
+        ui_option 5 "配额提前告警：${alerts}"
         ui_option 6 '飞书设置'
         ui_option 7 '钉钉设置'
         ui_option 8 '通用 Webhook 设置'
@@ -636,6 +648,7 @@ manage_notifications() {
             7) manage_notification_channel dingtalk ;;
             8) manage_notification_channel webhook ;;
             0|"") return 0 ;;
+            *) ui_menu_number_error 8 ;;
         esac
     done
 }

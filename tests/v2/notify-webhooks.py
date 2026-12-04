@@ -254,7 +254,9 @@ class Webhooks(unittest.TestCase):
                         if exc.errno == errno.EIO:
                             break
                         raise
-                    if pending and (found := transcript.find(pending[0], offset)) >= 0:
+                    # 长输入说明折行后用三个空格续接，合并后按完整提示应答。
+                    unwrapped = transcript.replace(b'\r\n   ', b'')
+                    if pending and (found := unwrapped.find(pending[0], offset)) >= 0:
                         offset = found + len(pending[0])
                         os.write(master, pending[1] + b'\n')
                         pending = next(choices, None)
@@ -416,7 +418,7 @@ class Webhooks(unittest.TestCase):
         endpoint = self.url(PRIVATE + 'new-feishu-4567')
         transcript = self.menu_transcript([
             ('请选择 [0-', b'6'), ('请选择 [0-8]', b'1'),
-            ('Webhook 地址（回车保留）: ', endpoint.encode()),
+            ('Webhook 地址（回车不变）: ', endpoint.encode()),
             ('请选择 [0-8]', b'0'), ('请选择 [0-', b'0'),
         ])
         for number, label in enumerate(('Telegram 设置', '企业微信设置', '选择推送的监控项',
@@ -716,7 +718,7 @@ class Webhooks(unittest.TestCase):
         secret = (PRIVATE + 'new-ding-secret').encode()
         transcript = self.menu_transcript([
             ('请选择 [0-', b'7'), ('请选择 [0-8]', b'7'),
-            ('签名密钥（回车保留，输入 - 清除）: ', secret),
+            ('签名密钥（机器人开了“加签”才需要；回车不变，输入 - 清除）: ', secret),
             ('请选择 [0-8]', b'0'), ('请选择 [0-', b'0'),
         ])
         self.assertIn('6. 飞书设置', transcript)
@@ -825,7 +827,7 @@ class Webhooks(unittest.TestCase):
         header = ('Authorization: Bearer ' + PRIVATE + 'ui-hidden').encode()
         transcript = self.menu_transcript([
             ('请选择 [0-8]', b'8'), ('请选择 [0-7]', b'7'),
-            ('自定义请求头（回车保留，输入 - 清除）: ', header),
+            ('自定义请求头（回车不变，输入 - 清除）: ', header),
             ('请选择 [0-7]', b'0'), ('请选择 [0-8]', b'0'),
         ])
         self.assertIn('HTTP 明文传输', transcript)
@@ -848,7 +850,7 @@ class Webhooks(unittest.TestCase):
         self.assertEqual(self.config.read_bytes(), before)
         transcript = edit_header(b'-')
         self.assertEqual(self.cfg()['notifications']['webhook']['header'], '')
-        self.assertIn('自定义请求头（回车保留，输入 - 清除）', transcript)
+        self.assertIn('自定义请求头（回车不变，输入 - 清除）', transcript)
         self.assertNotIn(PRIVATE, transcript)
         self.assertEqual(stat.S_IMODE(self.config.stat().st_mode), 0o600)
         self.assertEqual(self.requests, [])
@@ -858,21 +860,28 @@ class Webhooks(unittest.TestCase):
         for channel, selection in (('feishu', b'6'), ('dingtalk', b'7')):
             self.data = self.cfg()
             self.channel(channel, f'{channel}-menu-clear', secret=secret, keyword='已存关键词')
-            for field, choice, label in (('secret', b'7', '签名密钥'), ('keyword', b'8', '关键词')):
+            prompts = (
+                ('secret', b'7', '签名密钥（机器人开了“加签”才需要；回车不变，输入 - 清除）: '),
+                ('keyword', b'8', '关键词（机器人设了“自定义关键词”才需要，会加在消息开头；回车不变，输入 - 清除）: '),
+            )
+            for field, choice, prompt in prompts:
                 with self.subTest(channel=channel, field=field):
                     before = self.config.read_bytes()
 
                     def edit_field(value):
                         return self.menu_transcript([
                             ('请选择 [0-8]', selection), ('请选择 [0-8]', choice),
-                            (label + '（', value), ('请选择 [0-8]', b'0'), ('请选择 [0-8]', b'0'),
+                            (prompt, value), ('请选择 [0-8]', b'0'), ('请选择 [0-8]', b'0'),
                         ])
 
                     edit_field(b'')
                     self.assertEqual(self.config.read_bytes(), before)
                     transcript = edit_field(b'-')
                     self.assertEqual(self.cfg()['notifications'][channel][field], '')
-                    self.assertIn(label + '（回车保留，输入 - 清除）', transcript)
+                    self.assertIn(prompt, transcript.replace('\n   ', ''))
+                    for line in transcript.splitlines():
+                        width = sum(2 if unicodedata.east_asian_width(c) in 'WF' else 1 for c in line)
+                        self.assertLessEqual(width, 40, repr(line))
                     self.assertNotIn(PRIVATE, transcript)
         self.assertEqual(self.requests, [])
 

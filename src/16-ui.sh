@@ -119,8 +119,8 @@ ui_hostname() {
 
 # 保留完整文案，按显示列数折行，续行与正文左缘对齐。
 ui_wrap() {
-    local text="$1" indent="$2" columns width line
-    columns=$(( $(ui_columns) - indent ))
+    local text="$1" indent="$2" reserve="${3:-0}" columns width line
+    columns=$(( $(ui_columns) - indent - reserve ))
     while ui_measure width "$text" && [ "$width" -gt "$columns" ]; do
         line=$(ui_truncate "$text" "$columns")
         line=${line%…}
@@ -154,6 +154,15 @@ ui_prompt() {
     local __ui_hint="0-$1"
     [ -z "${3:-}" ] || __ui_hint+="，$3"
     read -r -p " 请选择 [${__ui_hint}]: " "$2"
+}
+
+ui_menu_number_error() {
+    printf '%b请输入 0-%s 的编号。%b\n' "$RED" "$1" "$NC" >&2
+}
+
+ui_input_prompt() {
+    # 给冒号、空格和首个输入字符留出位置。
+    printf ' %s: ' "$(ui_wrap "$1" 3 3)"
 }
 
 # 清屏只在交互终端、非 dumb、NO_COLOR 为空时进行（clear 输出的是控制序列）。
