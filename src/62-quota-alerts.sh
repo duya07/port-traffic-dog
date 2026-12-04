@@ -18,8 +18,7 @@ quota_alert_events() {
     # 已开启但凭据为空的渠道按未配置处理：不认领、不计失败，避免每轮定时任务重试；自检单独报错。
     options=$(jq -c "$TELEGRAM_IDS_JQ$WEBHOOK_URL_JQ"'
         . as $root | (.notifications // {}) as $n |
-        def ready: if . == "telegram"
-            then (($n.telegram.bot_token // "") | tostring | length > 0) and ($root | telegram_ids | length > 0)
+        def ready: if . == "telegram" then $root | telegram_ready
             else . as $channel | $n[$channel].webhook_url | webhook_url_ok($channel) end;
         {enabled: ($all or $n.quota_alerts.enabled != false),
          channels: (if $all then ["telegram"] else

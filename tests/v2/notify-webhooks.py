@@ -388,6 +388,28 @@ class Webhooks(unittest.TestCase):
                 row, = [line for line in transcript.splitlines() if line.startswith('  企业微信  ')]
                 self.assertTrue(row.startswith(f'  企业微信  {expected}'), row)
 
+    def test_telegram_menu_uses_quota_readiness_and_fits_40_columns(self):
+        for case, fields, expected in (
+            ('disabled', {'enabled': False}, '○ 未开启'),
+            ('missing-token', {'bot_token': ''}, '▲ 未填写 Bot Token 或接收者'),
+            ('missing-recipient', {'chat_id': ''}, '▲ 未填写 Bot Token 或接收者'),
+            ('legacy-recipient', {}, '● 已开启 · 定时报告关闭'),
+            ('recipient-list', {'chat_ids': ['-100001', '@example_channel']}, '● 已开启 · 定时报告关闭'),
+        ):
+            with self.subTest(case=case):
+                self.data['notifications']['telegram'] = {
+                    'enabled': True, 'bot_token': PRIVATE + 'telegram', 'chat_id': '-100001', **fields,
+                }
+                self.save()
+                before = self.config.read_bytes()
+                transcript = self.menu_transcript([('请选择 [0-', b'0')], columns=40)
+                row, = [line for line in transcript.splitlines() if line.startswith('  Telegram')]
+                self.assertEqual(row, f'  Telegram  {expected}')
+                self.assertLessEqual(sum(2 if unicodedata.east_asian_width(c) in 'WF' else 1 for c in row), 40)
+                self.assertNotIn(PRIVATE, transcript)
+                self.assertEqual(self.config.read_bytes(), before)
+        self.assertEqual(self.requests, [])
+
     def test_feishu_menu_masks_input_and_keeps_numbering(self):
         self.channel('feishu', PRIVATE + 'old-feishu-6789', secret=FEISHU_SECRET)
         endpoint = self.url(PRIVATE + 'new-feishu-4567')

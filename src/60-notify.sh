@@ -104,7 +104,9 @@ readonly TELEGRAM_IDS_JQ='
     def telegram_ids:
         (.notifications.telegram.chat_ids // []) as $ids |
         if ($ids | type) == "array" and ($ids | length) > 0 then $ids
-        else [(.notifications.telegram.chat_id // "") | select(length > 0)] end;'
+        else [(.notifications.telegram.chat_id // "") | select(length > 0)] end;
+    def telegram_ready:
+        ((.notifications.telegram.bot_token // "") | tostring | length > 0) and (telegram_ids | length > 0);'
 
 telegram_chat_ids_json() {
     jq -c "$TELEGRAM_IDS_JQ telegram_ids" "$CONFIG_FILE"
@@ -577,11 +579,13 @@ manage_notification_channel() {
     done
 }
 
-ui_webhook_summary() {
+ui_notification_summary() {
     local channel="$1" color='' mark description
     if ! channel_enabled "$channel"; then
         mark='○'; description='未开启'
-    elif ! webhook_has_url "$channel"; then
+    elif [ "$channel" = telegram ] && ! jq -e "$TELEGRAM_IDS_JQ telegram_ready" "$CONFIG_FILE" >/dev/null; then
+        color=$YELLOW; mark='▲'; description='未填写 Bot Token 或接收者'
+    elif [ "$channel" != telegram ] && ! webhook_has_url "$channel"; then
         color=$YELLOW; mark='▲'; description='未设置有效地址'
     else
         color=$GREEN; mark='●'; description=$(channel_summary "$channel")
@@ -591,14 +595,10 @@ ui_webhook_summary() {
 }
 
 manage_notifications() {
-    local choice alerts
+    local choice alerts channel
     while true; do
         ui_title "通知管理"
-        ui_kv "Telegram" "$(channel_summary telegram)"
-        ui_webhook_summary wecom
-        ui_webhook_summary feishu
-        ui_webhook_summary dingtalk
-        ui_webhook_summary webhook
+        for channel in "${NOTIFICATION_CHANNELS[@]}"; do ui_notification_summary "$channel"; done
         ui_kv "推送范围" "$(notify_scope_summary)"
         if [ "$(cfg '.notifications.quota_alerts.enabled != false')" = true ]; then
             alerts="已开启"
