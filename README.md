@@ -5,6 +5,7 @@
 端口流量监控、配额、到期封锁与限速脚本（单文件 Bash，基于 nftables + tc）。
 
 - 上游来源：<https://github.com/zywe03/realm-xwPF>（`port-traffic-dog.sh` 与 `notifications/`）
+- 2.4.3 是修复版：新通知渠道开启时必须填地址，定时任务更新失败时会说明配置已保存和修复办法，菜单里可以清除请求头、签名密钥和关键词，连接超时缩短为 5 秒，并补齐企业微信和 Telegram 的状态符号。
 - 2.4.2 新增飞书、钉钉和通用 Webhook 通知（菜单 9 的 6、7、8 项或 `dog notify`），企业微信改为同样的安全发送，并修复若干小问题。
 - 2.4.1 是修复版：IP Guard 本机未准入的连接不再占用来源名额，删除最后一条限制后服务不再显示 failed，凭据为空的通知渠道不再每轮重试配额告警。
 - 2.4.0 支持多个 Telegram 接收者和按人补发配额告警。等字节的配额改写保留已发档位。IP Guard 新增准入统计、只读状态与端口详情。
@@ -44,9 +45,9 @@ wget -O alpine-port-traffic-dog-preinstall.sh https://raw.githubusercontent.com/
 sh alpine-port-traffic-dog-preinstall.sh
 ```
 
-## 2) 升级到 2.4.2
+## 2) 升级到 2.4.3
 
-已验证从 1.5.23、2.0.0、2.1.0、2.2.0、2.3.0、2.4.0 和 2.4.1 升级。自定义版早于 1.5.x 时，请先升到 1.5.23。
+已验证从 1.5.23、2.0.0、2.1.0、2.2.0、2.3.0、2.4.0、2.4.1 和 2.4.2 升级。自定义版早于 1.5.x 时，请先升到 1.5.23。
 
 1. 用已安装版本的更新菜单或 `dog --update` 安装新脚本，再由新版执行迁移与恢复。`telegram.sh` 和 `wecom.sh` 供 1.5.x 更新器检查，2.x 使用内置通知。
 2. 运行 `migrate-to-custom.sh`。此入口也支持旧版上游 1.4.x/1.5.x。
@@ -250,10 +251,10 @@ bash tests/v2/unit.sh                 # 纯函数
 bash tests/v2/machine-2.3.sh          # 网卡采集、周期、只读 CLI 与菜单（外部命令桩）
 bash tests/v2/telegram-multi.sh       # 多接收者、逐人告警与兼容旧配置（外部命令桩）
 sudo bash tests/v2/core.sh            # unshare -n 中跑真实 nft
-sudo bash tests/v2/upgrade-1.5.sh     # 私有挂载中验证 1.5.23、2.0.0、2.1.0、2.2.0、2.3.0、2.4.0、2.4.1 更新与迁移
+sudo bash tests/v2/upgrade-1.5.sh     # 私有挂载中验证 1.5.23、2.0.0、2.1.0、2.2.0、2.3.0、2.4.0、2.4.1、2.4.2 更新与迁移
 bash tests/logging.sh; python3 tests/dependencies.py; python3 tests/menu-layout.py; bash tests/ip-guard-regression.sh
 ```
 
 真实 TC 测试（会让内核加载 ifb/sch_htb 等全局模块）只在可丢弃的测试机上跑，入口在 TrafficCop Lite 的 `tests/integration-netns.sh`（`DOG_SCRIPT=…/port-traffic-dog.sh`）。
 
-发布时运行 `tools/release.sh v2.4.2` 生成 `dist/port-traffic-dog.sh`、`dist/port-ip-guard.sh`、`dist/SHA256SUMS`，再用 `gh release create v2.4.2 dist/*` 上传。`--update` 与 `migrate-to-custom.sh` 只接受与 `SHA256SUMS` 一致的 Release 资产。
+发布时运行 `tools/release.sh v2.4.3` 生成 `dist/port-traffic-dog.sh`、`dist/port-ip-guard.sh`、`dist/SHA256SUMS`，再用 `gh release create v2.4.3 dist/*` 上传。`--update` 与 `migrate-to-custom.sh` 只接受与 `SHA256SUMS` 一致的 Release 资产。
