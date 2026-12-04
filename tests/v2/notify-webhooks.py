@@ -333,6 +333,19 @@ class Webhooks(unittest.TestCase):
         log = (self.config.parent / 'logs' / 'notification.log').read_text()
         self.assertIn('连接或传输失败', log)
 
+    def test_wecom_menu_uses_shared_status_markers(self):
+        for enabled, endpoint, expected in (
+            (False, '', '○ 未开启'),
+            (True, '', '▲ 未设置有效地址'),
+            (True, self.url('wecom-status'), '● '),
+        ):
+            with self.subTest(expected=expected):
+                self.data['notifications']['wecom'] = {'enabled': enabled, 'webhook_url': endpoint}
+                self.save()
+                transcript = self.menu_transcript([('请选择 [0-', b'0')])
+                row, = [line for line in transcript.splitlines() if line.startswith('  企业微信  ')]
+                self.assertTrue(row.startswith(f'  企业微信  {expected}'), row)
+
     def test_feishu_menu_masks_input_and_keeps_numbering(self):
         self.channel('feishu', PRIVATE + 'old-feishu-6789', secret=FEISHU_SECRET)
         endpoint = self.url(PRIVATE + 'new-feishu-4567')

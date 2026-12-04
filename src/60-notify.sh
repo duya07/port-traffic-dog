@@ -595,7 +595,7 @@ manage_notifications() {
     while true; do
         ui_title "通知管理"
         ui_kv "Telegram" "$(channel_summary telegram)"
-        ui_kv "企业微信" "$(channel_summary wecom)"
+        ui_webhook_summary wecom
         ui_webhook_summary feishu
         ui_webhook_summary dingtalk
         ui_webhook_summary webhook
