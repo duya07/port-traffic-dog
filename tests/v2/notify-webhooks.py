@@ -625,8 +625,12 @@ class Webhooks(unittest.TestCase):
                     'CONTENT-TYPE: text/plain', 'Content-Length: 0', 'Transfer-Encoding: chunked',
                     'Expect: 100-continue', 'Connection: close', 'Proxy-Authorization: x'):
             with self.subTest(name=bad.split(':', 1)[0]):
-                self.assert_rc(self.cmd(['notify', 'webhook', '--header', '-', '--disable'], f'{bad}\n'.encode()), 2)
+                rejected = self.cmd(['notify', 'webhook', '--header', '-', '--disable'], f'{bad}\n'.encode())
+                self.assert_rc(rejected, 2)
                 self.assertEqual(self.config.read_bytes(), original)
+                self.assertIn('须为一行 Name: Value'.encode(), rejected.stderr)
+                self.assertIn('proxy-*、host、content-type、content-length、transfer-encoding'.encode(), rejected.stderr)
+                self.assertIn('expect、connection、upgrade、trailer、te、keep-alive'.encode(), rejected.stderr)
         self.assert_rc(self.cmd(['notify', 'webhook', '--header', header]), 2)
         self.assertEqual(self.config.read_bytes(), original)
         self.replies['/fixture-private-generic-1597'] = (200, b'{}', 0)

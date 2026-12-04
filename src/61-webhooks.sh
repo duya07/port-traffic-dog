@@ -197,7 +197,10 @@ webhook_save_configuration() {
                 fi ;;
             header)
                 if ! printf '%s' "$value" | jq -Rse "$WEBHOOK_URL_JQ webhook_header_ok" >/dev/null 2>&1; then
-                    printf '自定义请求头无效，须为一行 Name: Value，不可覆盖传输字段。\n' >&2
+                    printf '%s\n' '自定义请求头无效，须为一行 Name: Value。' \
+                        '以下请求头名称不可使用，匹配时忽略大小写。' \
+                        '  proxy-*、host、content-type、content-length、transfer-encoding' \
+                        '  expect、connection、upgrade、trailer、te、keep-alive' >&2
                     return 2
                 fi ;;
             secret)
