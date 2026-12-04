@@ -85,7 +85,7 @@ dependency_report() {
     local profile="${1:-all}" package tools description status broken=0
     DEPENDENCY_MISSING_PACKAGES=()
     command -v dpkg-query >/dev/null 2>&1 || { dependency_portable_report "$profile"; return $?; }
-    printf '依赖检测（命令与运行库实际可用性）：\n'
+    printf '依赖检查：\n'
     dependency_no_pending || broken=1
     while IFS='|' read -r package tools description; do
         [ -n "$package" ] || continue
@@ -192,7 +192,7 @@ dependency_install_missing() (
     [ "${#DEPENDENCY_MISSING_PACKAGES[@]}" -gt 0 ] || { printf '依赖全部可用，无需安装；原有包不会记为新增。\n'; return 0; }
     printf '仅安装缺失项：\n'; printf '  %s\n' "${DEPENDENCY_MISSING_PACKAGES[@]}"
     if [ "$assume_yes" != true ]; then
-        read -r -p '确认安装？[y/yes，默认 n]：' answer || return 1
+        read -r -p '确认安装？ [y/N]: ' answer || return 1
         case "${answer,,}" in y|yes) ;; *) printf '安装已取消。\n'; return 1 ;; esac
     fi
     dependency_prepare_state || return 1
@@ -341,7 +341,7 @@ dependency_remove() (
     [ "${#removals[@]}" -gt 0 ] || { printf '卸载计划为空，未改动软件包。\n'; return 0; }
     printf '本次将删除以下依赖，不执行 autoremove/purge：\n'; printf '  %s\n' "${removals[@]}"
     if [ "$assume_yes" != true ]; then
-        read -r -p '确认卸载上述依赖？[y/yes，默认 n]：' answer || return 0
+        read -r -p '确认卸载这些软件包？ [y/N]: ' answer || return 0
         case "${answer,,}" in y|yes) ;; *) printf '卸载已取消。\n'; return 0 ;; esac
     fi
     stage=$(mktemp -d "$DEPENDENCY_STATE_DIR/.uninstall.XXXXXX") || return 1
@@ -393,11 +393,13 @@ dependency_menu() {
             2) dependency_install_missing false all || true ;;
             3) dependency_read_owned || true; printf '账本位置：%s/installed-packages\n' "$DEPENDENCY_STATE_DIR" ;;
             4)
-                read -r -p ' 范围：1 仅本脚本新增（默认），2 全部相关，0 取消：' scope || return 0
-                case "$scope" in ''|1) dependency_remove owned false || true ;; 2) dependency_remove all false || true ;; 0) ;; *) printf '无效范围。\n' ;; esac
+                printf '%s\n' '1 只卸载安装 Dog 时新装的软件包'
+                printf '%s\n' "$(ui_wrap '2 卸载 Dog 用到的全部软件包（其他程序可能也在用）' 0)"
+                read -r -p '请选择 [0-2]，回车选 1: ' scope || return 0
+                case "$scope" in ''|1) dependency_remove owned false || true ;; 2) dependency_remove all false || true ;; 0) ;; *) printf '请输入 0、1 或 2。\n' ;; esac
                 ;;
             0) return 0 ;;
-            *) printf '无效选择。\n' ;;
+            *) ui_menu_number_error 4 ;;
         esac
         read -r -p ' 按回车返回依赖管理...' choice || return 0
     done

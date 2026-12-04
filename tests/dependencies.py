@@ -109,13 +109,14 @@ class DependencyFlow(unittest.TestCase):
     def test_report_is_readonly_and_names_missing_runtime(self):
         result=self.run_cli("check")
         self.assertEqual(result.returncode,1,result.stdout+result.stderr)
+        self.assertIn("依赖检查：",result.stdout)
         self.assertIn("[缺失] libnetfilter-queue1",result.stdout)
         self.assertFalse(self.ledger.exists())
         self.assertFalse(self.config.exists())
         self.assertEqual(self.data()["calls"],[])
 
     def test_install_only_new_planned_packages_and_repeat(self):
-        result=self.run_cli("install","--yes")
+        result=self.run_cli("install",input="yes\n")
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertEqual(self.owned(),{"libnetfilter-queue1","libnfnetlink0","libmnl0"})
         self.assertEqual(self.ledger.stat().st_mode & 0o777,0o700)
@@ -183,7 +184,7 @@ class DependencyFlow(unittest.TestCase):
         result=self.run_cli("remove",input="n\n")
         self.assertEqual(result.returncode,0,result.stderr)
         self.assertIn("libnetfilter-queue1",self.data()["installed"])
-        result=self.run_cli("remove","--yes")
+        result=self.run_cli("remove",input="y\n")
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertEqual(self.data()["installed"],["bash","ca-certificates","coreutils","jq","python3"])
         self.assertEqual(self.owned(),set())
