@@ -171,7 +171,7 @@ dog notify webhook --url - --header - --enable
 dog notify test webhook
 ```
 
-Each `-` reads one line from standard input in option order, with hidden input on a terminal. Feishu and DingTalk support an optional signing secret and keyword. The generic webhook accepts one optional `Name: Value` header. Enter a blank line for `--header -` to clear it. Pressing Enter in the menu keeps the current value. All four channels support `--disable` and `dog notify test <channel>`. Self-check reports enabled channels that are missing a valid URL.
+Each `-` reads one line from standard input in option order, with hidden input on a terminal. Feishu and DingTalk support an optional signing secret and keyword. The generic webhook accepts one optional `Name: Value` header. When editing the header, signing secret, or keyword in the menu, press Enter to keep the current value or enter a single `-` to clear it. For `--header -` in the CLI, enter a blank line to clear the header. All four channels support `--disable` and `dog notify test <channel>`. Self-check reports enabled channels that are missing a valid URL.
 
 WeCom, Feishu and DingTalk use HTTPS and require HTTP 2xx and a platform acknowledgement. The generic webhook supports HTTPS and HTTP and treats HTTP 2xx, including 204, as success. The menu identifies plain HTTP. All four channels allow up to 10 seconds per delivery. Feishu and DingTalk requests are limited to 20,000 bytes and WeCom text to 2,048 bytes. The export archive and the configuration inside are both mode `0600` and contain complete notification credentials. Keep the archive private.
 

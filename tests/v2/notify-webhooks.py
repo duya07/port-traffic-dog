@@ -684,7 +684,7 @@ class Webhooks(unittest.TestCase):
         secret = (PRIVATE + 'new-ding-secret').encode()
         transcript = self.menu_transcript([
             ('请选择 [0-', b'7'), ('请选择 [0-8]', b'7'),
-            ('签名密钥（回车保留）: ', secret),
+            ('签名密钥（回车保留，输入 - 清除）: ', secret),
             ('请选择 [0-8]', b'0'), ('请选择 [0-', b'0'),
         ])
         self.assertIn('6. 飞书设置', transcript)
@@ -793,13 +793,63 @@ class Webhooks(unittest.TestCase):
         header = ('Authorization: Bearer ' + PRIVATE + 'ui-hidden').encode()
         transcript = self.menu_transcript([
             ('请选择 [0-8]', b'8'), ('请选择 [0-7]', b'7'),
-            ('自定义请求头（回车保留）: ', header),
+            ('自定义请求头（回车保留，输入 - 清除）: ', header),
             ('请选择 [0-7]', b'0'), ('请选择 [0-8]', b'0'),
         ])
         self.assertIn('HTTP 明文传输', transcript)
         self.assertIn('…2468', transcript)
         self.assertNotIn(PRIVATE, transcript)
         self.assertEqual(self.cfg()['notifications']['webhook']['header'], header.decode())
+
+    def test_generic_menu_enter_keeps_header_and_dash_clears_it(self):
+        header = 'X-Auth: ' + PRIVATE + 'header-to-clear'
+        self.channel('webhook', 'menu-header-clear', header=header)
+        before = self.config.read_bytes()
+
+        def edit_header(value):
+            return self.menu_transcript([
+                ('请选择 [0-8]', b'8'), ('请选择 [0-7]', b'7'),
+                ('自定义请求头（', value), ('请选择 [0-7]', b'0'), ('请选择 [0-8]', b'0'),
+            ])
+
+        edit_header(b'')
+        self.assertEqual(self.config.read_bytes(), before)
+        transcript = edit_header(b'-')
+        self.assertEqual(self.cfg()['notifications']['webhook']['header'], '')
+        self.assertIn('自定义请求头（回车保留，输入 - 清除）', transcript)
+        self.assertNotIn(PRIVATE, transcript)
+        self.assertEqual(stat.S_IMODE(self.config.stat().st_mode), 0o600)
+        self.assertEqual(self.requests, [])
+
+    def test_signing_menus_enter_keeps_and_dash_clears(self):
+        secret = PRIVATE + 'signed-secret-to-clear'
+        for channel, selection in (('feishu', b'6'), ('dingtalk', b'7')):
+            self.data = self.cfg()
+            self.channel(channel, f'{channel}-menu-clear', secret=secret, keyword='已存关键词')
+            for field, choice, label in (('secret', b'7', '签名密钥'), ('keyword', b'8', '关键词')):
+                with self.subTest(channel=channel, field=field):
+                    before = self.config.read_bytes()
+
+                    def edit_field(value):
+                        return self.menu_transcript([
+                            ('请选择 [0-8]', selection), ('请选择 [0-8]', choice),
+                            (label + '（', value), ('请选择 [0-8]', b'0'), ('请选择 [0-8]', b'0'),
+                        ])
+
+                    edit_field(b'')
+                    self.assertEqual(self.config.read_bytes(), before)
+                    transcript = edit_field(b'-')
+                    self.assertEqual(self.cfg()['notifications'][channel][field], '')
+                    self.assertIn(label + '（回车保留，输入 - 清除）', transcript)
+                    self.assertNotIn(PRIVATE, transcript)
+        self.assertEqual(self.requests, [])
+
+    def test_cli_keeps_literal_dash_for_signing_fields(self):
+        self.channel('feishu', 'cli-literal-dash')
+        self.assert_rc(self.cmd(['notify', 'feishu', '--secret', '-', '--keyword', '-'], b'-\n'))
+        channel = self.cfg()['notifications']['feishu']
+        self.assertEqual((channel['secret'], channel['keyword']), ('-', '-'))
+        self.assertEqual(self.requests, [])
 
     def test_generic_quota_retries_only_failed_channel(self):
         self.channel('webhook', 'generic-retry', webhook_url='',

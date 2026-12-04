@@ -5323,21 +5323,24 @@ manage_notification_channel() {
                 fi ;;
             7)
                 if [ "$c" = webhook ]; then
-                    IFS= read -r -s -p ' 自定义请求头（回车保留）: ' v || return 0
+                    IFS= read -r -s -p ' 自定义请求头（回车保留，输入 - 清除）: ' v || return 0
                     printf '\n'
                     [ -n "$v" ] || continue
+                    [ "$v" != '-' ] || v=''
                     webhook_save_configuration "$c" header "$v" && echo -e "${GREEN}已保存${NC}"
                     continue
                 fi
                 webhook_supports_signing "$c" || continue
-                IFS= read -r -s -p ' 签名密钥（回车保留）: ' v || return 0
+                IFS= read -r -s -p ' 签名密钥（回车保留，输入 - 清除）: ' v || return 0
                 printf '\n'
                 [ -n "$v" ] || continue
+                [ "$v" != '-' ] || v=''
                 webhook_save_configuration "$c" secret "$v" && echo -e "${GREEN}已保存${NC}" ;;
             8)
                 webhook_supports_signing "$c" || continue
-                IFS= read -r -p ' 关键词（回车保留）: ' v || return 0
+                IFS= read -r -p ' 关键词（回车保留，输入 - 清除）: ' v || return 0
                 [ -n "$v" ] || continue
+                [ "$v" != '-' ] || v=''
                 webhook_save_configuration "$c" keyword "$v" && echo -e "${GREEN}已保存${NC}" ;;
             0|"") return 0 ;;
         esac
