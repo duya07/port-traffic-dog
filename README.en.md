@@ -5,6 +5,7 @@
 Per-port traffic accounting, quotas, expiry blocking and bandwidth limiting for Linux servers. A single Bash script built on nftables and tc.
 
 - Upstream: <https://github.com/zywe03/realm-xwPF> (`port-traffic-dog.sh` and `notifications/`)
+- 2.4.2 adds Feishu, DingTalk and generic Webhook notifications (items 6, 7 and 8 of menu 9, or `dog notify`), sends WeCom through the same safe path, and fixes several small issues.
 - 2.4.1 is a bug-fix release: unadmitted local connections no longer take an IP Guard source slot, removing the last limit no longer leaves the service shown as failed, and a notification channel with empty credentials no longer retries quota warnings every tick.
 - 2.4.0 adds multiple Telegram recipients, per-recipient quota warning retries, and read-only IP Guard status and port details. Editing a quota to an equivalent byte count keeps its warning history.
 - 2.3.0 records host NIC usage per day and sums it over a billing cycle. Set the reset day and retention from menu 4 (enter `n`) or with `dog machine`. When upgrading from an earlier version, NIC records start at the first collection.
@@ -45,9 +46,9 @@ wget -O alpine-port-traffic-dog-preinstall.sh https://raw.githubusercontent.com/
 sh alpine-port-traffic-dog-preinstall.sh
 ```
 
-## 2) Upgrade to 2.4.1
+## 2) Upgrade to 2.4.2
 
-Upgrades from 1.5.23, 2.0.0, 2.1.0, 2.2.0, 2.3.0 and 2.4.0 are tested. Custom builds older than 1.5.x should upgrade to 1.5.23 first.
+Upgrades from 1.5.23, 2.0.0, 2.1.0, 2.2.0, 2.3.0, 2.4.0 and 2.4.1 are tested. Custom builds older than 1.5.x should upgrade to 1.5.23 first.
 
 1. Use the update menu of the installed version or `dog --update`. The new script then runs migration and restores rules. `telegram.sh` and `wecom.sh` exist only for the 1.5.x updater's checks; 2.x uses built-in notifications.
 2. Or run `migrate-to-custom.sh`, which also supports the original upstream 1.4.x/1.5.x:
@@ -250,10 +251,10 @@ bash tests/v2/unit.sh                 # pure functions
 bash tests/v2/machine-2.3.sh          # NIC collection, cycles, read-only CLI and menu (command stubs)
 bash tests/v2/telegram-multi.sh       # multiple recipients, per-recipient warnings and legacy configs (command stubs)
 sudo bash tests/v2/core.sh            # real nft inside unshare -n
-sudo bash tests/v2/upgrade-1.5.sh     # private-mount upgrades and migrations from 1.5.23 and 2.0.0 through 2.4.0
+sudo bash tests/v2/upgrade-1.5.sh     # private-mount upgrades and migrations from 1.5.23 and 2.0.0 through 2.4.1
 bash tests/logging.sh; python3 tests/dependencies.py; python3 tests/menu-layout.py; bash tests/ip-guard-regression.sh
 ```
 
 Real TC tests load global kernel modules (ifb, sch_htb…), so run them only on disposable test machines. The entry point is TrafficCop Lite's `tests/integration-netns.sh` (`DOG_SCRIPT=…/port-traffic-dog.sh`).
 
-To release, run `tools/release.sh v2.4.1` to produce `dist/port-traffic-dog.sh`, `dist/port-ip-guard.sh` and `dist/SHA256SUMS`, then upload with `gh release create v2.4.1 dist/*`. `--update` and `migrate-to-custom.sh` only accept Release assets matching `SHA256SUMS`.
+To release, run `tools/release.sh v2.4.2` to produce `dist/port-traffic-dog.sh`, `dist/port-ip-guard.sh` and `dist/SHA256SUMS`, then upload with `gh release create v2.4.2 dist/*`. `--update` and `migrate-to-custom.sh` only accept Release assets matching `SHA256SUMS`.

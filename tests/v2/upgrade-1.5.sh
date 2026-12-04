@@ -350,7 +350,7 @@ CURL
 chmod +x "$T/stub/curl"
 target_version=$(awk -F'"' '/^readonly SCRIPT_VERSION=/ { print $2; exit }' "$ROOT/port-traffic-dog.sh")
 [[ "$target_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { bad "无法读取目标版本"; exit 1; }
-for previous in 2.0.0 2.1.0 2.2.0 2.3.0 2.4.0; do
+for previous in 2.0.0 2.1.0 2.2.0 2.3.0 2.4.0 2.4.1; do
     for method in update migrate; do
         echo "# $previous → $target_version ($method)"
         nft delete table inet port_traffic_monitor 2>/dev/null || true
@@ -362,13 +362,13 @@ for previous in 2.0.0 2.1.0 2.2.0 2.3.0 2.4.0; do
         bash /usr/local/bin/port-traffic-dog.sh add 8443 --yes >> "$T/modern.out" 2>&1 || { bad "$previous 添加失败"; continue; }
         bash /usr/local/bin/port-traffic-dog.sh add 8444 --yes >> "$T/modern.out" 2>&1 || { bad "$previous 添加第二项失败"; continue; }
         quota_limit=1KB
-        case "$previous" in 2.3.0|2.4.0) quota_limit=2KB ;; esac
+        case "$previous" in 2.3.0|2.4.0|2.4.1) quota_limit=2KB ;; esac
         bash /usr/local/bin/port-traffic-dog.sh edit m1 --quota "$quota_limit" >> "$T/modern.out" 2>&1 || { bad "$previous 设置配额失败"; continue; }
         jq '.monitors.m1.remark="合成节点\"A" | .monitors.m1.expiry_date="2099-12-31" |
             .notifications.wecom += {enabled:true,webhook_url:"https://example.invalid/wecom"}' /etc/port-traffic-dog/config.json > "$T/modern.json"
         if [ "$previous" != 2.0.0 ]; then jq '.monitors.m2.notify=false' "$T/modern.json" > /etc/port-traffic-dog/config.json; else cp "$T/modern.json" /etc/port-traffic-dog/config.json; fi
         stats_day=2026-11-29
-        if [ "$previous" = 2.3.0 ] || [ "$previous" = 2.4.0 ]; then
+        if [ "$previous" = 2.3.0 ] || [ "$previous" = 2.4.0 ] || [ "$previous" = 2.4.1 ]; then
             stats_day=$(TZ=CST-8 date -d yesterday +%F) || { bad "$previous $method 统计日期不可读"; continue; }
             jq '.notifications.telegram += {enabled:true,bot_token:"123456:synthetic",chat_id:"-100123456",api_route:"custom",custom_api_base:"https://example.invalid/telegram"}' \
                 /etc/port-traffic-dog/config.json > "$T/modern.json" &&
@@ -380,12 +380,12 @@ for previous in 2.0.0 2.1.0 2.2.0 2.3.0 2.4.0; do
         printf '{"schema":2,"monitors":{"m1":{"last":null,"daily":{"%s":{"in":123,"out":45}}}}}\n' "$stats_day" > /etc/port-traffic-dog/traffic_stats.json
         # 每方向两个 250 字节包，双向计费达到配额的 1000/1024 或 2000/2048。
         udp_args=(8443 222 2)
-        case "$previous" in 2.3.0|2.4.0) udp_args+=(222) ;; esac
+        case "$previous" in 2.3.0|2.4.0|2.4.1) udp_args+=(222) ;; esac
         send_udp "${udp_args[@]}" || { bad "$previous $method 发送测试流量失败"; continue; }
         if ! before_in=$(nft_bytes ptd_m1_in) || [ "$before_in" != 500 ]; then
             bad "$previous $method 升级前未取得预期计数（500 字节）"; continue
         fi
-        if [ "$previous" = 2.2.0 ] || [ "$previous" = 2.3.0 ] || [ "$previous" = 2.4.0 ]; then
+        if [ "$previous" = 2.2.0 ] || [ "$previous" = 2.3.0 ] || [ "$previous" = 2.4.0 ] || [ "$previous" = 2.4.1 ]; then
             jq -e '.notifications.quota_alerts.state=={}' /etc/port-traffic-dog/config.json >/dev/null || { bad "$previous $method 旧版空告警状态对照异常"; continue; }
             printf '# %s empty state control: PASS\n' "$previous"
             PTD_UPGRADE_NOTIFY_OK=1 bash /usr/local/bin/port-traffic-dog.sh --tick > "$T/modern.out" 2>&1 || { bad "$previous $method 旧版真实 tick 失败"; continue; }
@@ -398,7 +398,7 @@ for previous in 2.0.0 2.1.0 2.2.0 2.3.0 2.4.0; do
                     (.notifications.quota_alerts.state.m1.sent.telegram | keys == ["80","90"] and all(.[]; type == "string"))' \
                     /etc/port-traffic-dog/config.json >/dev/null || { bad "$previous $method 旧版 Telegram 单人配置或两档真实告警异常"; continue; }
                 before_alert_state=$(jq -Sc --arg chat '-100123456' '.m1.sent.telegram |= map_values({($chat): .})' <<< "$before_alert_state") || { bad "$previous $method 无法构造预期按人告警状态"; continue; }
-            elif [ "$previous" = 2.4.0 ]; then
+            elif [ "$previous" = 2.4.0 ] || [ "$previous" = 2.4.1 ]; then
                 jq -e '.notifications.quota_alerts.state.m1.sent.telegram | keys == ["80","90"] and
                     all(.[]; keys == ["-100123456"] and all(.[]; type == "string"))' \
                     /etc/port-traffic-dog/config.json >/dev/null || { bad "$previous $method 旧版 Telegram 按人告警状态异常"; continue; }
@@ -410,7 +410,7 @@ for previous in 2.0.0 2.1.0 2.2.0 2.3.0 2.4.0; do
         if [ "$previous" = 2.2.0 ]; then
             printf '%s\n' '{"monthly":{"ifaces":{"synthetic0":{"rx_bytes":7001,"tx_bytes":9001}},"reset_at":1600000000},"lifetime_raw":{"boot_id":"synthetic-boot","ifaces":{}}}' > /etc/port-traffic-dog/machine_traffic.json
             before_monthly=$(jq -Sc .monthly /etc/port-traffic-dog/machine_traffic.json) || { bad "$previous $method 旧网卡记录不可读"; continue; }
-        elif [ "$previous" = 2.3.0 ] || [ "$previous" = 2.4.0 ]; then
+        elif [ "$previous" = 2.3.0 ] || [ "$previous" = 2.4.0 ] || [ "$previous" = 2.4.1 ]; then
             today=$(TZ=CST-8 date +%F) || { bad "$previous $method 网卡日期不可读"; continue; }
             jq -n --arg today "$today" '{monthly:{ifaces:{synthetic0:{rx_bytes:7001,tx_bytes:9001}},reset_at:1600000000},
                 daily:{($today):{rx:127,tx:963}},lifetime_raw:{boot_id:"synthetic-boot",ifaces:{}}}' > /etc/port-traffic-dog/machine_traffic.json &&
@@ -445,7 +445,7 @@ for previous in 2.0.0 2.1.0 2.2.0 2.3.0 2.4.0; do
                     .complete == false and .rx == null and .tx == null and .earliest == null' "$T/machine.json" >/dev/null &&
                 [ ! -s "$T/machine.err" ] && [ "$(sha256sum /etc/port-traffic-dog/machine_traffic.json)" = "$machine_before" ] &&
                 ok "$previous $method 缺省网卡配置只读可用" || bad "$previous $method 缺省网卡配置错误或查询写文件"
-        elif [ "$previous" = 2.3.0 ] || [ "$previous" = 2.4.0 ]; then
+        elif [ "$previous" = 2.3.0 ] || [ "$previous" = 2.4.0 ] || [ "$previous" = 2.4.1 ]; then
             [ "$(jq -Sc '.notifications.quota_alerts | del(.state)' /etc/port-traffic-dog/config.json)" = "$before_alert_settings" ] &&
                 ok "$previous $method 原提前告警开关/阈值保留" || bad "$previous $method 提前告警设置改变"
             cmp -s "$T/machine-before.json" /etc/port-traffic-dog/machine_traffic.json &&
@@ -463,7 +463,7 @@ for previous in 2.0.0 2.1.0 2.2.0 2.3.0 2.4.0; do
         [ "$(nft_bytes ptd_m1_in)" = "$before_in" ] && ok "$previous $method 计数无损" || bad "$previous $method 计数改变"
         jq -e --arg day "$stats_day" '.monitors.m1.daily[$day] == {in:123,out:45}' /etc/port-traffic-dog/traffic_stats.json >/dev/null && ok "$previous $method 历史统计保留" || bad "$previous $method 历史统计改变"
         [ "$(grep -c -- '--tick' "$T/crontab")" -eq 1 ] && grep -q backup.sh "$T/crontab" && ok "$previous $method cron 唯一且用户行保留" || bad "$previous $method cron 改变"
-        if [ "$previous" = 2.2.0 ] || [ "$previous" = 2.3.0 ] || [ "$previous" = 2.4.0 ]; then
+        if [ "$previous" = 2.2.0 ] || [ "$previous" = 2.3.0 ] || [ "$previous" = 2.4.0 ] || [ "$previous" = 2.4.1 ]; then
             [ "$(jq -Sc .notifications.quota_alerts.state /etc/port-traffic-dog/config.json)" = "$before_alert_state" ] &&
                 bash /usr/local/bin/port-traffic-dog.sh --tick > "$T/modern.out" 2>&1 && [ ! -s "$PTD_UNEXPECTED_SEND" ] &&
                 [ "$(jq -Sc .notifications.quota_alerts.state /etc/port-traffic-dog/config.json)" = "$before_alert_state" ] &&
