@@ -117,9 +117,24 @@ ui_hostname() {
     printf '%s' "${host:-未知主机}"
 }
 
+# 保留完整文案，按显示列数折行，续行与正文左缘对齐。
+ui_wrap() {
+    local text="$1" indent="$2" columns width line
+    columns=$(( $(ui_columns) - indent ))
+    while ui_measure width "$text" && [ "$width" -gt "$columns" ]; do
+        line=$(ui_truncate "$text" "$columns")
+        line=${line%…}
+        if [[ "$text" == *） && "$line" == ?*（* ]]; then line=${line%%（*}; fi
+        printf '%s\n%*s' "$line" "$indent" ''
+        text=${text:${#line}}
+    done
+    printf '%s' "$text"
+}
+
 # 菜单项：编号 文本 [变暗的附注]
 ui_option() {
-    printf '   %b%2s.%b %s' "$CYAN" "$1" "$NC" "$2"
+    printf '   %b%2s.%b ' "$CYAN" "$1" "$NC"
+    ui_wrap "$2" 7
     [ -z "${3:-}" ] || printf '  %b%s%b' "$DIM" "$3" "$NC"
     printf '\n'
 }

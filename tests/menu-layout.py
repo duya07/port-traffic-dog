@@ -143,7 +143,10 @@ def first_screen(text):
 
 
 def check_main_menu(screen, label):
-    assert any(re.search(r'\b12\. 在线 IP / 并发限制\s*$', line) for line in screen), (label, screen)
+    for number, text in ((5, '限速'), (11, '限速冲突与开机恢复'), (12, '在线 IP 与连接数限制')):
+        assert any(re.search(rf'\b{number}\. {text}(?:\s|$)', line) for line in screen), (label, screen)
+    joined = re.sub(r'\n +', '', '\n'.join(screen))
+    assert '2. 修改端口（增删、替换、拆分、合并）' in joined, (label, screen)
     start = next(i for i, line in enumerate(screen) if line.strip().startswith('监控项'))
     numbered = [[int(n) for n in re.findall(r'(\d+)\. ', line)] for line in screen[start:-1]]
     numbered = [nums for nums in numbered if nums]
@@ -167,12 +170,12 @@ def check_table(screen, label):
             assert row and LABEL[mid] in row, (label, mid, screen)
         return 'card'
     header = screen[header_index]
-    cols = {name: width(header[:header.index(name)]) for name in ('ID', '端口 / 备注', '周期流量', '配额', '状态')}
+    cols = {name: width(header[:header.index(name)]) for name in ('ID', '端口 / 备注', '本周期', '配额', '状态')}
     for mid in LABEL:
         row = next(line for line in screen[header_index + 1:] if re.match(rf'^\s+\d+\s+{mid}\s', line))
         positions = {'ID': row.index(mid), '端口 / 备注': row.index(LABEL[mid], row.index(mid)),
-                     '周期流量': row.index(USED[mid])}
-        positions['配额'] = row.index(QUOTA[mid], positions['周期流量'] + len(USED[mid]))
+                     '本周期': row.index(USED[mid])}
+        positions['配额'] = row.index(QUOTA[mid], positions['本周期'] + len(USED[mid]))
         if mid in FIRST_TAG:
             positions['状态'] = row.index(FIRST_TAG[mid])
         for name, index in positions.items():
@@ -264,12 +267,18 @@ def ui_case(name):
             text = plain(raw)
             if name == 'U3':
                 assert '▲ 需要自检' in text and '● 监控中' not in text, text
-                assert text.count('nftables 规则与配置不一致') == text.count('定时任务与配置不一致') == 1, text
-                assert text.index('需要自检') < text.index('nftables 规则') < text.index('定时任务') < text.index('本机网卡'), text
+                assert text.count('流量统计规则和配置对不上') == text.count('定时任务和配置对不上') == 1, text
+                assert text.index('需要自检') < text.index('流量统计规则') < text.index('定时任务') < text.index('本机网卡'), text
                 missing = plain(capture(80, env, wrapper, (), {'PTD_MISSING': '1'}))
-                assert '■ 规则缺失' in missing and '● 监控中' not in missing, missing
+                assert '■ 统计规则丢失' in missing and '● 监控中' not in missing, missing
                 _, healthy = actual_state(temp, 'healthy')
-                assert '● 监控中' in plain(capture(80, healthy, wrapper, ()))
+                assert '● 监控中 · 3 个监控项 · 本周期共 68.76GB' in plain(capture(80, healthy, wrapper, ()))
+                for columns in (80, 60, 40):
+                    lines = plain(capture(columns, env, wrapper, ())).splitlines()
+                    assert all(width(line) <= columns for line in lines), (columns, lines)
+                    joined = ''.join(line.removeprefix('  ') for line in lines)
+                    assert '▲ 流量统计规则和配置对不上，统计可能不准。选 10 修复。' in joined, joined
+                    assert '▲ 定时任务和配置对不上，自动重置、到期处理或报告可能不执行。选 10 修复。' in joined, joined
             else:
                 assert '⚠' not in text and text.count('▲') >= 2, text
                 notice = actual_wrapper(temp, 'notice', 'build_status_report || true')
@@ -309,9 +318,9 @@ done''')
             wrapper = actual_wrapper(temp, name, 'show_dashboard')
             raw = capture(80, env, wrapper, (), {'PTD_MISSING': '1'})
             text = plain(raw)
-            hint = '■ nftables 规则缺失，建议执行 10. 系统自检/修复'
-            assert text.count(hint) == 1 and '▲ nftables' not in text, text
-            assert text.count('▲ 定时任务与配置不一致') == 1, text
+            hint = '■ 流量统计规则丢失，现在不计流量。选 10 修复。'
+            assert text.count(hint) == 1 and '▲ 流量统计规则' not in text, text
+            assert text.count('▲ 定时任务和配置对不上') == 1, text
             assert '\x1b[0;31m' + hint in raw, raw
         elif name == 'U6':
             wrapper = actual_wrapper(temp, name, 'show_dashboard; ui_title "很长的子菜单标题用于验证四十列截断边界" "同样很长的副标题"')

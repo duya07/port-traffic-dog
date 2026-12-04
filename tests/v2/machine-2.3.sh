@@ -447,7 +447,7 @@ EOF
             before=$(config_snapshot)
             show_dashboard >"$T/dashboard" 2>"$T/err"
             grep -F '本机网卡' "$T/dashboard" >/dev/null
-            grep -F '暂无数据' "$T/dashboard" >/dev/null
+            grep -F '暂无记录' "$T/dashboard" >/dev/null
             [ ! -s "$T/err" ]
             [ "$(config_snapshot)" = "$before" ]
         done ;;
@@ -610,7 +610,7 @@ PYTEST
             COLUMNS=40 show_dashboard >"$T/layout" 2>"$T/err"
             grep -F '本机网卡 12-01 起' "$T/layout" >/dev/null
             grep -F '每月 1 日重置' "$T/layout" >/dev/null
-            grep -F '暂无数据' "$T/layout" >/dev/null
+            grep -F '暂无记录' "$T/layout" >/dev/null
             [ ! -s "$T/err" ]
             [ "$(config_snapshot)" = "$before" ]
         done ;;

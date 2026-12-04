@@ -1165,9 +1165,24 @@ ui_hostname() {
     printf '%s' "${host:-未知主机}"
 }
 
+# 保留完整文案，按显示列数折行，续行与正文左缘对齐。
+ui_wrap() {
+    local text="$1" indent="$2" columns width line
+    columns=$(( $(ui_columns) - indent ))
+    while ui_measure width "$text" && [ "$width" -gt "$columns" ]; do
+        line=$(ui_truncate "$text" "$columns")
+        line=${line%…}
+        if [[ "$text" == *） && "$line" == ?*（* ]]; then line=${line%%（*}; fi
+        printf '%s\n%*s' "$line" "$indent" ''
+        text=${text:${#line}}
+    done
+    printf '%s' "$text"
+}
+
 # 菜单项：编号 文本 [变暗的附注]
 ui_option() {
-    printf '   %b%2s.%b %s' "$CYAN" "$1" "$NC" "$2"
+    printf '   %b%2s.%b ' "$CYAN" "$1" "$NC"
+    ui_wrap "$2" 7
     [ -z "${3:-}" ] || printf '  %b%s%b' "$DIM" "$3" "$NC"
     printf '\n'
 }
@@ -6643,9 +6658,9 @@ teardown_runtime() {
 # 标题、分隔线、选项与宽度计算见 16-ui.sh。
 
 readonly -a MAIN_MENU_LABELS=(
-    '添加监控项' '修改端口（加/减/替换/拆分/合并）' '删除监控项' '配额与自动重置' '带宽限制'
+    '添加监控项' '修改端口（增删、替换、拆分、合并）' '删除监控项' '配额与自动重置' '限速'
     '服务到期' '计费模式与备注' '立即重置流量' '通知管理'
-    '系统自检/修复' 'TC 冲突处理/自动恢复' '在线 IP / 并发限制' '依赖检测/安装/卸载'
+    '系统自检/修复' '限速冲突与开机恢复' '在线 IP 与连接数限制' '依赖检测/安装/卸载'
     '配置导出/导入' '查看日志' '更新脚本' '卸载'
 )
 # 两列即两组：左列“监控项”1–9，右列“系统维护”10–17；编号先竖排左列、再竖排右列。
@@ -6757,7 +6772,7 @@ show_monitor_table() {
          (if ($m.bandwidth_limit.enabled // false) then ($m.bandwidth_limit.rate // "unlimited") else "unlimited" end),
          ($m.notify != false)] | map(tostring) | join("\u001f")' "$CONFIG_FILE")
 
-    # 列宽：取表头与内容的较大者（表头：# ID 端口/备注 周期流量 配额 状态）。
+    # 列宽：取表头与内容的较大者（表头：# ID 端口/备注 本周期 配额 状态）。
     local w_idx=${#n} w_id=2 w_lab=11 w_use=8 w_lim=0 w_pd=3 w_qw=6 w_qc=6 w_st=4
     for ((i = 0; i < n; i++)); do
         [ "${#r_id[i]}" -le "$w_id" ] || w_id=${#r_id[i]}
@@ -6803,7 +6818,7 @@ show_monitor_table() {
     fi
 
     printf '  %b%s  %s  %s  %s  %s  %s%b\n' "$DIM" "$(ui_pad '#' "$w_idx")" "$(ui_pad ID "$w_id")" \
-        "$(ui_pad '端口 / 备注' "$wl")" "$(ui_pad 周期流量 "$w_use")" "$(ui_pad 配额 "$wq")" 状态 "$NC"
+        "$(ui_pad '端口 / 备注' "$wl")" "$(ui_pad 本周期 "$w_use")" "$(ui_pad 配额 "$wq")" 状态 "$NC"
     for ((i = 0; i < n; i++)); do
         if [ -z "${r_limit[i]}" ]; then
             cell=$(_table_quota_cell "" "" "$layout")
@@ -6836,7 +6851,7 @@ ui_machine_traffic() {
         annotation+="，自 ${earliest:5} 起有记录"
     fi
     annotation="（${annotation}）"
-    traffic='暂无数据'
+    traffic='暂无记录'
     if [ "$available" = true ]; then
         read -r rx tx <<< "$(jq -r '[.rx,.tx] | map(tostring) | join(" ")' <<< "$data")"
         traffic="入 $(format_bytes "$rx") / 出 $(format_bytes "$tx")"
@@ -7107,29 +7122,29 @@ show_dashboard() {
             $c[0].monitors | to_entries | map(((($v[.key].in // 0) + ($v[.key].out // 0)) *
                 (if (.value.billing_mode // "double") == "single" then 1 else 2 end))) | add // 0' 2>/dev/null || echo 0)
         if [ "$table_ok" = false ]; then
-            state_label="■ 规则缺失"; state="${RED}${state_label}${NC}"
+            state_label="■ 统计规则丢失"; state="${RED}${state_label}${NC}"
         elif [ "$nft_ok" = false ] || [ "$cron_ok" = false ]; then
             state_label="▲ 需要自检"; state="${YELLOW}${state_label}${NC}"
         else
             state_label="● 监控中"; state="${GREEN}${state_label}${NC}"
         fi
         total=$(format_bytes "$total")
-        ui_measure w "$state_label   $count 个监控项   周期总流量 $total"
+        ui_measure w "$state_label · $count 个监控项 · 本周期共 $total"
         if [ $((w + 2)) -le "$(ui_columns)" ]; then
-            printf '  %b   %s 个监控项   周期总流量 %s\n' "$state" "$count" "$total"
+            printf '  %b · %s 个监控项 · 本周期共 %s\n' "$state" "$count" "$total"
         else
-            printf '  %b   %s 个监控项\n  周期总流量 %s\n' "$state" "$count" "$total"
+            printf '  %b · %s 个监控项\n  本周期共 %s\n' "$state" "$count" "$total"
         fi
     else
-        printf '  %b○ 未添加监控项%b   输入 1 添加\n' "$YELLOW" "$NC"
+        printf '  %b○ 还没有监控项，选 1 添加%b\n' "$YELLOW" "$NC"
     fi
     if [ "$table_ok" = false ]; then
-        echo -e "  ${RED}■ nftables 规则缺失，建议执行 10. 系统自检/修复${NC}"
+        printf '  %b%s%b\n' "$RED" "$(ui_wrap '■ 流量统计规则丢失，现在不计流量。选 10 修复。' 2)" "$NC"
     elif [ "$nft_ok" = false ]; then
-        echo -e "  ${YELLOW}▲ nftables 规则与配置不一致，建议执行 10. 系统自检/修复${NC}"
+        printf '  %b%s%b\n' "$YELLOW" "$(ui_wrap '▲ 流量统计规则和配置对不上，统计可能不准。选 10 修复。' 2)" "$NC"
     fi
     if [ "$cron_ok" = false ]; then
-        echo -e "  ${YELLOW}▲ 定时任务与配置不一致，建议执行 10. 系统自检/修复${NC}"
+        printf '  %b%s%b\n' "$YELLOW" "$(ui_wrap '▲ 定时任务和配置对不上，自动重置、到期处理或报告可能不执行。选 10 修复。' 2)" "$NC"
     fi
     ui_machine_traffic
     has_monitors || return 0
