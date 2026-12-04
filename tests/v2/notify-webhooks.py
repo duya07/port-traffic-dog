@@ -937,6 +937,58 @@ class Webhooks(unittest.TestCase):
         self.assertNotIn(PRIVATE.encode(), result.stdout + result.stderr)
         self.assertIn('通知凭据'.encode(), result.stdout)
 
+    def test_import_restores_new_channels_or_rolls_back_whole_config(self):
+        status = {'status_notifications': {'enabled': True, 'interval': '15m'}}
+        self.channel('feishu', PRIVATE + 'import-feishu', secret=FEISHU_SECRET, keyword='流量', **status)
+        self.channel('dingtalk', PRIVATE + 'import-ding', secret=PRIVATE + 'ding-secret')
+        self.channel('wecom', PRIVATE + 'import-wecom')
+        self.channel('webhook', PRIVATE + 'import-webhook', header='X-Auth: ' + PRIVATE + 'import-header', **status)
+        exported = self.cfg()['notifications']
+        self.assert_rc(self.functions('export_config "$PTD_NOTIFY_TMP"'))
+        archive, = self.folder.glob('port-traffic-dog-config-*.tar.gz')
+
+        # 运行时重建在测试里视为成功（真实 nft/tc 不在本用例范围），由 PTD_IMPORT_FAIL 控制失败。
+        runtime = ('teardown_runtime() { :; }; tc_restore_all() { :; }; stats_rebaseline_all() { :; }\n'
+                   'nft_rebuild_all() { [ "${PTD_IMPORT_FAIL:-0}" = 0 ]; }\n')
+        replace = ('config_update \'.notifications |= with_entries('
+                   'if .key == "quota_alerts" then . else .value = {enabled: false} end)\' && cron_sync\n')
+        cron = self.folder / 'cron'
+        names = ('config.json', 'traffic_data.json', 'traffic_stats.json', 'reset_history.json')
+
+        with self.subTest(case='success'):
+            self.assert_rc(self.functions(replace))
+            self.assertNotIn(' --send-status ', cron.read_text())
+            result = self.functions(runtime + f"DOG_NONINTERACTIVE=true import_config '{archive}'")
+            self.assert_rc(result)
+            self.assertNotIn(PRIVATE.encode(), result.stdout + result.stderr)
+            self.assertEqual(self.cfg()['notifications'], exported)
+            self.assertEqual(stat.S_IMODE(self.config.stat().st_mode), 0o600)
+            rows = cron.read_text()
+            for channel in ('feishu', 'webhook'):
+                self.assertIn(f' --send-status {channel} ', rows)
+            for channel in ('dingtalk', 'wecom'):
+                self.assertNotIn(f' --send-status {channel} ', rows)
+            for line in OTHER_CRON.splitlines():
+                self.assertIn(line, rows.splitlines())
+
+        with self.subTest(case='rollback'):
+            self.assert_rc(self.functions(replace))
+            before = {name: (self.config.parent / name).read_bytes() for name in names
+                      if (self.config.parent / name).exists()}
+            before_cron = cron.read_bytes()
+            failing = {**self.env, 'PTD_IMPORT_FAIL': '1'}
+            result = self.functions(runtime + f"DOG_NONINTERACTIVE=true import_config '{archive}'", env=failing)
+            self.assert_rc(result, 1)
+            self.assertIn('导入失败，正在恢复原配置'.encode(), result.stderr)
+            after = {name: (self.config.parent / name).read_bytes() for name in names
+                     if (self.config.parent / name).exists()}
+            # 导入前会先刷新一次流量灾备（traffic_data.json 的时间戳可能变），配置必须逐字节还原。
+            self.assertEqual(sorted(after), sorted(before))
+            self.assertEqual(after['config.json'], before['config.json'])
+            self.assertEqual(stat.S_IMODE(self.config.stat().st_mode), 0o600)
+            self.assertEqual(cron.read_bytes(), before_cron)
+        self.assertEqual(self.requests, [])
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
