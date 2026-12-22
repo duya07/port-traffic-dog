@@ -241,6 +241,34 @@ eq "宽度：emoji 与符号（交通、扩展、杂项）" "$(ui_width '🚀�
 eq "宽度：组合附加符不占列" "$(ui_width $'e\u0301')" "1"
 eq "宽度：拉丁扩展" "$(ui_width 'é')" "1"
 
+# 折行：行首是括号且同行还有括号时，曾把整行截空而死循环。放进子进程限时执行。
+wrap_child() {   # 参数：终端列数 函数 函数参数...
+    local columns="$1"; shift
+    # shellcheck disable=SC2016  # 由子进程展开
+    COLUMNS="$columns" timeout 5 bash -c 'source <(sed "\$d" "$1"); shift; "$@"' _ \
+        "$ROOT/port-traffic-dog.sh" "$@" < /dev/null 2>/dev/null
+}
+long_remark="（$(printf 'a%.0s' {1..62})）"
+for columns in 80 40 20; do
+    for remark in "$long_remark" 'a（b）c（dddddddddddddddd）（e）' '（abc）' '（（（（（（（（（（（（（）'; do
+        label="折行：$columns 列，备注 $remark"
+        out=$(wrap_child "$columns" ui_option 2 "备注（当前：$remark）"); rc=$?
+        eq "$label：限时内返回" "$rc" "0"
+        [ "$rc" -eq 0 ] || continue
+        eq "$label：文字完整" "${out//$'\n'       /}" "    2. 备注（当前：$remark）"
+        eq "$label：不超宽" "$(while IFS= read -r l; do [ "$(ui_width "$l")" -le "$columns" ] || echo "$l"; done <<< "$out")" ""
+    done
+done
+eq "折行：普通文案仍在括号前断行" "$(wrap_child 40 ui_option 2 '修改端口（增删、替换、拆分、合并）')" \
+    $'    2. 修改端口\n       （增删、替换、拆分、合并）'
+# 可用列数 = 20 - 缩进 0 - 预留；放不下一个双宽字符、为 0 或为负时每行一个字符。
+for reserve in 18 19 20 25; do
+    out=$(wrap_child 20 ui_wrap '（中）a' 0 "$reserve"); rc=$?
+    eq "折行：可用 $((20 - reserve)) 列时限时内返回" "$rc" "0"
+    [ "$rc" -ne 0 ] || eq "折行：可用 $((20 - reserve)) 列时文字完整" "${out//$'\n'/}" "（中）a"
+done
+eq "折行：可用列数为负时空文本" "$(wrap_child 20 ui_wrap '' 0 25; echo "rc=$?")" "rc=0"
+
 # 重建失败时日志不能写“已重建”，并返回非 0。
 (
     has_monitors() { return 0; }

@@ -10,7 +10,7 @@ export_config() {
     archive="$out_dir/port-traffic-dog-config-$ts.tar.gz"
     dog_lock || return 75
     if has_monitors && ! stats_snapshot; then
-        echo -e "${YELLOW}警告：刷新内核计数失败，导出的流量为最近一次灾备值${NC}" >&2
+        echo -e "${YELLOW}警告：刷新内核计数失败，导出的流量是最近一次保存的数值${NC}" >&2
     fi
     tmp=$(mktemp -d) || { dog_unlock; dog_error "无法创建临时目录，未导出"; return 1; }
     pkg="$tmp/port-traffic-dog-config"

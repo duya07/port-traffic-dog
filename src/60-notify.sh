@@ -525,7 +525,10 @@ manage_notification_channel() {
                 if channel_status_enabled "$c" && confirm " 定时报告已开启，要关闭吗？"; then
                     config_update ".notifications.${c}.status_notifications.enabled = false"
                 else
-                    interval=$(select_notification_interval) || { ui_menu_number_error 8; continue; }
+                    interval=$(select_notification_interval) || {
+                        printf '%b请输入 1-8 的编号。%b\n' "$RED" "$NC" >&2
+                        continue
+                    }
                     config_update ".notifications.${c}.status_notifications = {enabled: true, interval: \$i}" --arg i "$interval"
                 fi
                 cron_sync || true ;;

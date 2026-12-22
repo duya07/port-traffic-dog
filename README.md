@@ -89,7 +89,7 @@ dog edit m1 --add 8443                增加端口（流量连续）
 dog edit m1 --del 80 | --set 80,8443  删除端口 / 整组替换
 dog edit m1 --quota 500GB | 0         配额（0 = 不限）
 dog edit m1 --billing double|single   计费：双向 (入+出)×2，单向 入+出
-dog edit m1 --limit 100Mbps | 0       带宽限制（上下行各自生效）
+dog edit m1 --limit 100Mbps | 0       限速（上下行各自生效）
 dog edit m1 --expiry 2027-12-31 | 0   服务到期日
 dog edit m1 --reset monthly:1 | days:30[@起始日] | months:3[@起始日][:结算日] | yearly:1-1 | once:YYYY-MM-DD | none
 dog split m1 8443 [--copy]            把端口拆成新监控项（--copy 复制配额/重置/到期）
@@ -149,7 +149,7 @@ dog edit m1 --notify off              不出现在状态推送中（默认 on；
 - 服务到期：北京时间到期日 00:00 起封锁该监控项全部端口的 TCP/UDP 入站、出站与转发；不影响流量与配额；延期或取消立即解封。
 - 所有日期按北京时间（固定 UTC+8），与 VPS 时区和是否安装 tzdata 无关。
 
-## 5) 带宽限制与 TrafficCop Lite
+## 5) 限速与 TrafficCop Lite
 
 - 出向：nft 给命中端口的包打 fw mark（`0x50000000 | minor<<12`，只占高 20 位，保留低 12 位给其他程序），`tc` fw 过滤器送进该监控项的 HTB 类（`1:4001` 起）。入向：通过 `ifb0` 重定向，每个端口 8 条 flower 过滤器。增删端口时出向随 nft map 自动生效，入向过滤器同步重建。
 - 与 [TrafficCop Lite](https://github.com/duya07/trafficcop-lite)（NTC）共用统一 HTB：NTC 管 `1:1` 整机上限和 `1:30` 默认类，Dog 管端口子类；改同一张网卡的 TC 时共用 `/run/lock/traffic-tools-tc.lock`。Dog 在锁内把限速类写进 `/etc/port-traffic-dog/tc-interop.json`（`traffic-tools-dog-classes-v1`）供 NTC 核对。

@@ -1963,7 +1963,7 @@ interactive_menu() {
                 read -r -p '要删除限制的 TCP 端口: ' port || return 0
                 printf '\n'
                 if ! validate_port "$port"; then
-                    echo -e "${RED}端口无效。${NC}"
+                    echo -e "${RED}端口要在 1-65535 之间。${NC}"
                 elif [ ! -f "$CONFIG_FILE" ]; then
                     echo '尚未设置任何限制'
                 elif ! load_policies || ! interactive_confirm_current_ssh '' "$port"; then

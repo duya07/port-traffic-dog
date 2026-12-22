@@ -1175,12 +1175,16 @@ ui_hostname() {
 
 # 保留完整文案，按显示列数折行，续行与正文左缘对齐。
 ui_wrap() {
-    local text="$1" indent="$2" reserve="${3:-0}" columns width line
+    local text="$1" indent="$2" reserve="${3:-0}" columns width line cut
     columns=$(( $(ui_columns) - indent - reserve ))
+    [ "$columns" -ge 1 ] || columns=1
     while ui_measure width "$text" && [ "$width" -gt "$columns" ]; do
         line=$(ui_truncate "$text" "$columns")
         line=${line%…}
-        if [[ "$text" == *） && "$line" == ?*（* ]]; then line=${line%%（*}; fi
+        # 在括号前断行；行首就是括号时截取结果为空，保持原断点。
+        if [[ "$text" == *） && "$line" == *（* ]]; then cut=${line%%（*}; line=${cut:-$line}; fi
+        # 连一个字符都放不下时也要前进，否则死循环。
+        [ -n "$line" ] || line=${text:0:1}
         printf '%s\n%*s' "$line" "$indent" ''
         text=${text:${#line}}
     done
@@ -5316,7 +5320,10 @@ manage_notification_channel() {
                 if channel_status_enabled "$c" && confirm " 定时报告已开启，要关闭吗？"; then
                     config_update ".notifications.${c}.status_notifications.enabled = false"
                 else
-                    interval=$(select_notification_interval) || { ui_menu_number_error 8; continue; }
+                    interval=$(select_notification_interval) || {
+                        printf '%b请输入 1-8 的编号。%b\n' "$RED" "$NC" >&2
+                        continue
+                    }
                     config_update ".notifications.${c}.status_notifications = {enabled: true, interval: \$i}" --arg i "$interval"
                 fi
                 cron_sync || true ;;
@@ -6572,7 +6579,7 @@ export_config() {
     archive="$out_dir/port-traffic-dog-config-$ts.tar.gz"
     dog_lock || return 75
     if has_monitors && ! stats_snapshot; then
-        echo -e "${YELLOW}警告：刷新内核计数失败，导出的流量为最近一次灾备值${NC}" >&2
+        echo -e "${YELLOW}警告：刷新内核计数失败，导出的流量是最近一次保存的数值${NC}" >&2
     fi
     tmp=$(mktemp -d) || { dog_unlock; dog_error "无法创建临时目录，未导出"; return 1; }
     pkg="$tmp/port-traffic-dog-config"

@@ -404,6 +404,16 @@ fi
         self.assertIn('尚未设置任何限制', self.base.run_entry('--list').stdout)
         self.assertEqual(before, self.base.snapshot())
 
+    def test_delete_rejects_bad_port_with_range(self):
+        self.configured()
+        before = self.base.snapshot()
+        for port in ('abc', '0', '65536'):
+            with self.subTest(port=port):
+                output = self.render(40, keys=f'2\n{port}\n\n0\n', no_color='1')
+                self.assertIn('端口要在 1-65535 之间。', output)
+                self.assertNotIn('端口无效', output)
+                self.assertEqual(before, self.base.snapshot())
+
     def test_add_flow_has_explanation(self):
         self.configured()
         before = self.base.snapshot()

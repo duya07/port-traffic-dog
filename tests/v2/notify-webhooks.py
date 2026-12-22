@@ -433,6 +433,26 @@ class Webhooks(unittest.TestCase):
             self.assertLessEqual(width, 40, '通知菜单超出 40 列')
         self.assertEqual(self.cfg()['notifications']['feishu']['webhook_url'], endpoint)
 
+    def test_interval_error_names_the_accepted_range(self):
+        self.channel('feishu', PRIVATE + 'interval', secret=FEISHU_SECRET)
+        before = self.config.read_bytes()
+        for value in (b'9', b'0'):
+            with self.subTest(value=value):
+                transcript = self.menu_transcript([
+                    ('请选择 [0-', b'6'), ('请选择 [0-8]', b'3'),
+                    ('请选择 [1-8，回车默认 4]: ', value),
+                    ('请选择 [0-8]', b'0'), ('请选择 [0-', b'0'),
+                ])
+                self.assertIn('\n请输入 1-8 的编号。\n', transcript)
+                self.assertNotIn('请输入 0-8 的编号。', transcript)
+                self.assertEqual(self.config.read_bytes(), before)
+        # 渠道菜单本身接受 0，仍提示 0-8。
+        transcript = self.menu_transcript([
+            ('请选择 [0-', b'6'), ('请选择 [0-8]', b'9'),
+            ('请选择 [0-8]', b'0'), ('请选择 [0-', b'0'),
+        ])
+        self.assertIn('\n请输入 0-8 的编号。\n', transcript)
+
     def test_cfg_transaction_stdin_modes_and_unready(self):
         endpoint = self.url(PRIVATE + 'cli-endpoint-4321')
         credential_input = f'{endpoint}\n{FEISHU_SECRET}\n'.encode()

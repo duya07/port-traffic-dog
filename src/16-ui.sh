@@ -120,12 +120,16 @@ ui_hostname() {
 
 # 保留完整文案，按显示列数折行，续行与正文左缘对齐。
 ui_wrap() {
-    local text="$1" indent="$2" reserve="${3:-0}" columns width line
+    local text="$1" indent="$2" reserve="${3:-0}" columns width line cut
     columns=$(( $(ui_columns) - indent - reserve ))
+    [ "$columns" -ge 1 ] || columns=1
     while ui_measure width "$text" && [ "$width" -gt "$columns" ]; do
         line=$(ui_truncate "$text" "$columns")
         line=${line%…}
-        if [[ "$text" == *） && "$line" == ?*（* ]]; then line=${line%%（*}; fi
+        # 在括号前断行；行首就是括号时截取结果为空，保持原断点。
+        if [[ "$text" == *） && "$line" == *（* ]]; then cut=${line%%（*}; line=${cut:-$line}; fi
+        # 连一个字符都放不下时也要前进，否则死循环。
+        [ -n "$line" ] || line=${text:0:1}
         printf '%s\n%*s' "$line" "$indent" ''
         text=${text:${#line}}
     done
