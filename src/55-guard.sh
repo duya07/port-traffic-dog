@@ -81,14 +81,14 @@ ensure_ip_guard_script() {
 manage_ip_guard() {
     menu_clear
     if ! dependency_install_missing false all; then
-        echo '依赖未就绪；可在主菜单“依赖管理”中安装。未启用新的防火墙限制。' >&2
+        echo '依赖没有装好，没有设置任何新限制。可以到主菜单 13 安装。' >&2
         read -r -p '按回车返回主菜单...' || return 0
         return 0
     fi
     if ! ensure_ip_guard_script; then
-        echo -e "${RED}独立组件下载或校验失败，未修改防火墙。${NC}"
+        echo -e "${RED}组件下载或校验失败，没有做任何修改。${NC}"
     elif ! bash "$IP_GUARD_SCRIPT_PATH"; then
-        echo -e "${RED}在线 IP / 并发连接限制组件执行失败。${NC}"
+        echo -e "${RED}在线 IP 与连接数限制组件运行出错。${NC}"
     fi
     echo
     pause

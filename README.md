@@ -186,7 +186,7 @@ dog notify test webhook
 
 配额提前告警默认开启。每个计费周期达到 80% 和 90% 时，Dog 向启用的每位 Telegram 接收者及每个已配置的其他启用渠道各发一次。下一轮只重试发送失败的接收者或渠道。流量重置后重新计算档位，等字节的配额改写（如 `1GB` 改成 `1024MB`）保留原档位。可以在菜单 9 的「配额提前告警」切换，单项 `notify=false` 会同时关闭该项的提前告警。从 2.0 或 2.1 升级时，Dog 会根据恢复后的用量登记已达到的档位，避免补发。如果进程在认领后、发送完成前被终止，已认领的发送在本周期内会跳过该档位。
 
-## 7) IP Guard（在线 IP / 并发连接限制）
+## 7) IP Guard（在线 IP 与连接数限制）
 
 菜单 12 管理独立组件 `/etc/port-traffic-dog/port-ip-guard.sh`：按本机 TCP 服务端口限制在线 IP 数和并发连接数（IPv4/IPv6 合计，`0` 为不限）。新 SYN 经 NFQUEUE（默认队列 `47683`）串行准入，超限拒绝新连接、不断开已有连接；消费者不可用或队列满时放行。需要 Python 3 与 `libnetfilter-queue1`，使用独立 nft 表与 systemd 服务 `port-traffic-dog-ip-guard.service`。不统计 UDP，不保护 FORWARD/DNAT 流量。配置示例：
 

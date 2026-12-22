@@ -1726,7 +1726,7 @@ guard_ui_value() {
 guard_ui_port_state() {
     local live="$1" ips="$2" connections="$3" max_ips="$4" max_connections="$5"
     if [ "$live" != true ]; then
-        printf '■ 未核验'
+        printf '■ 未知'
     elif [ "$max_ips" != 0 ] && [ "$ips" != null ] && [ "$ips" -ge "$max_ips" ]; then
         printf '▲ IP 已满'
     elif [ "$max_connections" != 0 ] && [ "$connections" != null ] && [ "$connections" -ge "$max_connections" ]; then

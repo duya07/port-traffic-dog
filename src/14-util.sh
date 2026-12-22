@@ -133,7 +133,7 @@ parse_multi_choice_input() {
         if [[ "$choice" =~ ^[0-9]+$ ]] && [ "$choice" -ge 1 ] && [ "$choice" -le "$max_choice" ]; then
             [[ " ${_pmc_out[*]} " == *" $choice "* ]] || _pmc_out+=("$choice")
         elif [ -n "$choice" ]; then
-            echo -e "${RED}无效选择: $choice${NC}" >&2
+            echo -e "${RED}没有编号 $choice，已跳过。${NC}" >&2
         fi
     done
 }

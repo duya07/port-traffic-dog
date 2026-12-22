@@ -188,7 +188,7 @@ Per-monitor switches (2.1): in menu 9, "select monitors to report", toggle by nu
 
 Quota warnings are on by default. At 80% and 90% in each billing cycle, Dog sends one message to each enabled Telegram recipient and to each other channel that is enabled and configured. The next cron run retries only recipients or channels whose delivery failed. Traffic resets recalculate the levels, and equivalent quota edits (such as `1GB` to `1024MB`) keep recorded levels. Toggle quota warnings in menu 9. Setting `notify=false` on a monitor also turns off its warnings. When upgrading from 2.0 or 2.1, Dog records levels already reached using the restored usage. If the process is killed after claiming a delivery and before completing it, that delivery is skipped for the rest of the cycle.
 
-## 7) IP Guard (online IP / concurrent connection limits)
+## 7) IP Guard (online IP and concurrent connection limits)
 
 Menu 12 manages the separate component `/etc/port-traffic-dog/port-ip-guard.sh`. It limits online IPs and concurrent connections per local TCP service port (IPv4 and IPv6 combined; `0` means unlimited). New SYNs are admitted one at a time through NFQUEUE (default queue `47683`); over the limit, new connections are refused and existing ones are kept. If the consumer is unavailable or the queue is full, packets are accepted. It needs Python 3 and `libnetfilter-queue1`, and uses its own nft table and the systemd service `port-traffic-dog-ip-guard.service`. UDP is not counted and FORWARD/DNAT traffic is not covered. Example config:
 

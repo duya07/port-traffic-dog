@@ -846,7 +846,7 @@ parse_multi_choice_input() {
         if [[ "$choice" =~ ^[0-9]+$ ]] && [ "$choice" -ge 1 ] && [ "$choice" -le "$max_choice" ]; then
             [[ " ${_pmc_out[*]} " == *" $choice "* ]] || _pmc_out+=("$choice")
         elif [ -n "$choice" ]; then
-            echo -e "${RED}无效选择: $choice${NC}" >&2
+            echo -e "${RED}没有编号 $choice，已跳过。${NC}" >&2
         fi
     done
 }
@@ -4776,14 +4776,14 @@ ensure_ip_guard_script() {
 manage_ip_guard() {
     menu_clear
     if ! dependency_install_missing false all; then
-        echo '依赖未就绪；可在主菜单“依赖管理”中安装。未启用新的防火墙限制。' >&2
+        echo '依赖没有装好，没有设置任何新限制。可以到主菜单 13 安装。' >&2
         read -r -p '按回车返回主菜单...' || return 0
         return 0
     fi
     if ! ensure_ip_guard_script; then
-        echo -e "${RED}独立组件下载或校验失败，未修改防火墙。${NC}"
+        echo -e "${RED}组件下载或校验失败，没有做任何修改。${NC}"
     elif ! bash "$IP_GUARD_SCRIPT_PATH"; then
-        echo -e "${RED}在线 IP / 并发连接限制组件执行失败。${NC}"
+        echo -e "${RED}在线 IP 与连接数限制组件运行出错。${NC}"
     fi
     echo
     pause
@@ -7443,7 +7443,7 @@ ${SCRIPT_NAME} v${SCRIPT_VERSION}
       dog notify <feishu|dingtalk|webhook|wecom> [--url -] [--enable|--disable]
           飞书和钉钉支持 --secret - 和 --keyword 词，通用 Webhook 支持 --header -。
           凭据从标准输入逐行读取。
-       dog notify test <feishu|dingtalk|webhook|wecom>  发送测试消息
+      dog notify test <feishu|dingtalk|webhook|wecom>  发送测试消息
       dog add <端口> [--remark R]  添加监控项；"80,443" 为一项，"80;443" 为两项，"8000-8010" 为端口段
       dog edit <ID|端口> [选项]    修改监控项：
           --add P,P   --del P,P   --set P,P        增加 / 删除 / 整组替换端口（流量连续）
@@ -7458,8 +7458,8 @@ ${SCRIPT_NAME} v${SCRIPT_VERSION}
 
 维护：--self-check  --repair  --restore-runtime  --tc-status  --recover-tc --manual|--auto
       --update [--force]  --uninstall [--keep-config]  --export [目录]  --import <文件>
-       --dependencies check|install|owned|remove [--all] [--yes]  --logs  --version
-       参数写 - 的，从标准输入读取，密钥不会出现在命令行里。
+      --dependencies check|install|owned|remove [--all] [--yes]  --logs  --version
+      参数写 - 的，从标准输入读取，密钥不会出现在命令行里。
 EOF
 }
 
