@@ -66,6 +66,7 @@ usage() {
   $0 --render-rules
   $0 --fail-open
   $0 --uninstall [--yes]
+  参数写 - 的，从标准输入读取，密钥不会出现在命令行里。
 EOF
 }
 
@@ -533,7 +534,7 @@ fail_open_firewall() {
     fi
     if remove_owned_table; then
         guard_log_event fail_open 0
-        echo "IP 上限 nftables 规则已处于 fail-open 状态。"
+        echo "限制规则已撤下，所有连接放行。"
         return 0
     fi
     echo "fail-open 拒绝删除未知或不可验证的同名 nftables 表。" >&2
@@ -1446,7 +1447,7 @@ guard_status_json() {
 guard_status_text() {
     local data
     data=$(guard_status_json) || return 1
-    echo '在线 IP / 并发连接限制'
+    echo '在线 IP 与连接数限制'
     if ! command_exists jq; then echo '状态未知：缺少 jq'; return 0; fi
     jq -r '
         "服务：\(.service)；队列：\(.queue)；准入引擎：\(if .engine_live then "运行中" else "未运行或状态未通过核验" end)",
@@ -1467,7 +1468,7 @@ read_configured_policies() {
 
 show_status() {
     read_configured_policies || return 1
-    echo -e "${BLUE}=== 在线 IP / 并发连接限制 ===${NC}"
+    echo -e "${BLUE}=== 在线 IP 与连接数限制 ===${NC}"
     echo "口径: 每个本机 TCP 服务端口，IPv4/IPv6 合计；每项 0 表示不限。"
     echo "仅保护本机 INPUT；首个 SYN 直接准入，已有活跃连接保留。"
     echo "连接关闭后按快照回收（默认每 ${RECONCILE_SECONDS} 秒）；空闲 IP 名额可让给新来源。"
@@ -1570,11 +1571,11 @@ uninstall_feature() (
     local assume_yes="${1:-false}"
     if [ "$assume_yes" != "true" ]; then
         local confirm
-        read -r -p "确认卸载 IP Guard 并删除其配置？[y/N]: " confirm || return 0
+        read -r -p "$(guard_ui_wrap '确认卸载这个组件？会删除它的限制规则、服务、配置和日志 [y/N]: ' "$(( $(guard_ui_columns) - 1 ))")" confirm || return 0
         [[ "$confirm" =~ ^[Yy]$ ]] || return 0
     fi
     if ! command_exists nft || ! command_exists jq; then
-        echo "缺少 nft 或 jq，无法安全确认并卸载 nftables 表。" >&2
+        printf '%s\n' "$(guard_ui_wrap '缺少 nft 或 jq，无法确认哪些规则属于本组件，没有卸载。')" >&2
         return 1
     fi
     inspect_table_state || return 1
@@ -1585,7 +1586,7 @@ uninstall_feature() (
         [ -f "$LOCK_FILE" ] || return 1
         exec 9<"$LOCK_FILE" || return 1
         flock -n 9 || {
-            echo "守护进程锁仍被占用，拒绝删除组件文件。" >&2
+            printf '%s\n' "$(guard_ui_wrap '组件还在运行，没有删除文件。请稍后再试。')" >&2
             return 1
         }
     fi
@@ -1593,13 +1594,20 @@ uninstall_feature() (
     rm -f -- "$SERVICE_FILE" "$CONFIG_FILE" "$DAEMON_STATE_FILE" "$LOCK_FILE" "$INSTALLED_SCRIPT" \
         "$CONFIG_DIR/logs/ip-guard.log"{,.1,.2,.3,.lock} || return 1
     if systemd_runtime_available && ! "$SYSTEMCTL" daemon-reload >/dev/null 2>&1; then
-        echo "警告：组件已停止、解封并删除，但 systemd daemon-reload 失败；请稍后手动执行 systemctl daemon-reload。" >&2
+        printf '%s\n' "$(guard_ui_wrap '组件已停止并删除，所有连接已放行，但系统服务列表没有刷新。请稍后运行 systemctl daemon-reload。')" >&2
     fi
-    echo "IP Guard 已卸载。"
+    echo "在线 IP 与连接数限制组件已卸载。"
 )
 
 guard_ui_columns() {
-    local columns="${COLUMNS:-80}"
+    local size='' columns
+    if [ -t 0 ]; then
+        size=$(stty size 2>/dev/null) || size=''
+    elif [ -t 2 ]; then
+        size=$(stty size <&2 2>/dev/null) || size=''
+    fi
+    columns="${size##* }"
+    [[ "$columns" =~ ^[1-9][0-9]*$ ]] || columns="${COLUMNS:-80}"
     [[ "$columns" =~ ^[0-9]+$ ]] || columns=80
     [ "$columns" -lt 20 ] && columns=20
     [ "$columns" -gt 500 ] && columns=500
@@ -1656,12 +1664,40 @@ guard_ui_note() {
     printf '  %s\n' "$1"
 }
 
+# 按显示列数折行，保持说明和输入提示的字句完整。
+guard_ui_wrap() {
+    local text="$1" columns="${2:-$(guard_ui_columns)}" low high mid LC_ALL=C.UTF-8
+    while [ "$(guard_ui_width "$text")" -gt "$columns" ]; do
+        low=1
+        high=${#text}
+        while [ "$low" -lt "$high" ]; do
+            mid=$(( (low + high + 1) / 2 ))
+            if [ "$(guard_ui_width "${text:0:mid}")" -le "$columns" ]; then
+                low=$mid
+            else
+                high=$((mid - 1))
+            fi
+        done
+        printf '%s\n' "${text:0:low}"
+        text=${text:low}
+    done
+    printf '%s' "$text"
+}
+
+guard_ui_input_prompt() {
+    printf '%s: ' "$(guard_ui_wrap "$1" "$(( $(guard_ui_columns) - 3 ))")"
+}
+
 guard_ui_explanation() {
-    local columns
-    columns=$(guard_ui_columns)
-    guard_ui_pair "$columns" '  仅保护本机 INPUT。' '  不处理内核 FORWARD 流量。' ' '
-    guard_ui_pair "$columns" '  NAT/代理后可能共用来源 IP。' '  同 IP 的连接分别计数。' ' '
-    guard_ui_pair "$columns" '  故障时放行。' '  不建议限制当前 SSH 端口。' ' '
+    local line
+    for line in \
+        '只限制连到本机的连接，不管本机转发的流量。' \
+        '经过 NAT 或代理的用户可能共用一个 IP，会算作同一个。' \
+        '连接数按连接算，同一个 IP 开多个连接都算进去。' \
+        '组件出故障时放行所有连接，不会把人挡在外面。' \
+        '不要限制你正在用的 SSH 端口。'; do
+        printf '%s\n' "$(guard_ui_wrap "- $line")"
+    done
 }
 
 guard_ui_value() {
@@ -1751,7 +1787,9 @@ guard_ui_status_line() {
             printf '%s\n  %s\n' "$count_line" "$last"
         fi
     else
-        guard_ui_pair "$columns" '■ 引擎未运行或状态未核验' "端口 $configured 个" '   '
+        guard_ui_pair "$columns" '■ 组件没有运行，或者无法确认。' "端口 $configured 个" '   ' | while IFS= read -r line; do
+            printf '%s\n' "$(guard_ui_wrap "$line" "$columns")"
+        done
         guard_ui_note '请选择 3. 自检并重建规则。'
     fi
 }
@@ -1760,7 +1798,7 @@ guard_ui_menu() {
     local data configured live columns port max_ips max_connections idle ips connections ip_cell connection_cell state
     data=$(guard_status_json) || return 1
     columns=$(guard_ui_columns)
-    guard_ui_title '在线 IP / 并发连接限制'
+    guard_ui_title '在线 IP 与连接数限制'
     configured=$(jq '.ports|length' <<< "$data")
     if [ "$configured" -eq 0 ]; then
         printf '○ 尚未设置任何限制\n'
@@ -1813,7 +1851,7 @@ guard_ui_details() {
     if ! fields=$(jq -er --arg port "$port" '.ports[$port] | objects |
         [.max_ips,.max_connections,.idle_timeout,(.online_ips // "null"),
          (.connections // "null"),(.rejected // "未知")] | @tsv' <<< "$data"); then
-        echo '该端口未配置限制。'
+        printf '%s\n' "$(guard_ui_wrap '这个端口没有设置限制。')"
         return 0
     fi
     IFS=$'\t' read -r max_ips max_connections idle ips connections rejected <<< "$fields"
@@ -1829,11 +1867,11 @@ guard_ui_details() {
         guard_ui_pair "$columns" "空闲保留 $idle 秒" "自启动以来拒绝 $rejected 次" '；'
     fi
     if [ "$(jq -r '.engine_live' <<< "$data")" != true ]; then
-        printf '无可信来源记录。\n'
+        printf '暂无来源记录。\n'
         if [ "$columns" -lt 28 ]; then
-            printf '引擎状态未核验。\n'
+            printf '%s\n' "$(guard_ui_wrap '无法确认组件是否在运行。')"
         else
-            printf '引擎未运行或状态未核验。\n'
+            printf '%s\n' "$(guard_ui_wrap '组件没有运行，或者无法确认。')"
         fi
         return 0
     fi
@@ -1844,7 +1882,7 @@ guard_ui_details() {
          [.ip,(.connections // "未知"),(.last_seen // "null")] | @tsv)' <<< "$snapshot" 2>/dev/null) || records=''
     sources_truncated=${records%%$'\n'*}
     if [[ "$records" != *$'\n'* ]]; then
-        printf '无可信来源记录。\n'
+        printf '暂无来源记录。\n'
         return 0
     fi
     sources=${records#*$'\n'}
@@ -1884,33 +1922,41 @@ interactive_menu() {
         if [ -n "$BOLD_CYAN" ]; then clear 2>/dev/null || true; fi
         guard_ui_menu
         echo
-        local choice port limit connections idle
+        local choice port limit connections idle ip_text connection_text
         read -r -p '请选择 [0-6]: ' choice || return 0
         printf '\n'
         case "$choice" in
             1)
-                guard_ui_note '添加/修改限制前请先阅读：'
+                guard_ui_note '设置前先看一下：'
                 guard_ui_explanation
-                read -r -p '单个 TCP 端口 [1-65535]: ' port || return 0
+                read -r -p "$(guard_ui_input_prompt 'TCP 端口（1-65535，一次设一个）')" port || return 0
                 printf '\n'
-                read -r -p "在线 IP 上限 [0-$MAX_LIMIT，0=不限]: " limit || return 0
+                read -r -p "$(guard_ui_input_prompt "在线 IP 上限（同时连接的不同 IP 数，0-$MAX_LIMIT，0 表示不限）")" limit || return 0
                 printf '\n'
-                read -r -p "连接数上限 [0-$MAX_LIMIT，0=不限]: " connections || return 0
+                read -r -p "$(guard_ui_input_prompt "连接数上限（同时打开的连接数，0-$MAX_LIMIT，0 表示不限）")" connections || return 0
                 printf '\n'
                 idle="$DEFAULT_IDLE_TIMEOUT"
                 if [ -f "$CONFIG_FILE" ]; then
                     idle=$(jq -r --arg port "$port" --argjson idle "$DEFAULT_IDLE_TIMEOUT" '.ports[$port].idle_timeout // $idle' "$CONFIG_FILE")
                 fi
-                if ! validate_port "$port" || ! validate_limit "$limit" || ! validate_limit "$connections"; then
-                    echo -e "${RED}端口或上限无效。${NC}"
+                if ! validate_port "$port"; then
+                    echo -e "${RED}端口要在 1-65535 之间。${NC}"
+                elif ! validate_limit "$limit" || ! validate_limit "$connections"; then
+                    echo -e "${RED}上限要是 0-$MAX_LIMIT 的整数。${NC}"
+                elif [ "$limit" -eq 0 ] && [ "$connections" -eq 0 ]; then
+                    printf '%b%s%b\n' "$YELLOW" "$(guard_ui_wrap '两项都是 0 等于不限制，没有保存。要取消这个端口的限制，选 2 删除限制。')" "$NC"
                 elif ! read_configured_policies || ! interactive_confirm_current_ssh "$port" ''; then
-                    echo -e "${YELLOW}操作已取消。${NC}"
+                    echo -e "${YELLOW}已取消。${NC}"
                 elif init_config && update_config_and_apply ".ports[\$port] = {max_ips: \$limit, max_connections: \$connections, idle_timeout: \$idle}" \
                     "$SSH_CONFIRMATION_TOKEN" --arg port "$port" --argjson limit "$limit" \
                     --argjson connections "$connections" --argjson idle "$idle"; then
-                    echo -e "${GREEN}端口 $port：在线 IP 上限 $limit，连接上限 $connections（0=不限）。${NC}"
+                    ip_text="在线 IP 最多 $limit"
+                    connection_text="连接最多 $connections"
+                    if [ "$limit" -eq 0 ]; then ip_text='在线 IP 不限'; fi
+                    if [ "$connections" -eq 0 ]; then connection_text='连接不限'; fi
+                    printf '%b%s%b\n' "$GREEN" "$(guard_ui_wrap "已保存：端口 $port，$ip_text，$connection_text。")" "$NC"
                 else
-                    echo -e "${RED}配置或服务应用失败。${NC}"
+                    printf '%b%s%b\n' "$RED" "$(guard_ui_wrap '保存或生效失败。选 3 自检并重建规则 查看原因。')" "$NC"
                 fi
                 ;;
             2)
@@ -1921,28 +1967,28 @@ interactive_menu() {
                 elif [ ! -f "$CONFIG_FILE" ]; then
                     echo '尚未设置任何限制'
                 elif ! load_policies || ! interactive_confirm_current_ssh '' "$port"; then
-                    echo -e "${YELLOW}操作已取消。${NC}"
+                    echo -e "${YELLOW}已取消。${NC}"
                 elif update_config_and_apply "del(.ports[\$port])" \
                     "$SSH_CONFIRMATION_TOKEN" --arg port "$port"; then
-                    echo -e "${GREEN}端口 $port 的来源 IP 上限已删除。${NC}"
+                    echo -e "${GREEN}已删除端口 $port 的全部限制。${NC}"
                 else
                     echo -e "${RED}删除失败。${NC}"
                 fi
                 ;;
             3)
                 if ! read_configured_policies || ! interactive_confirm_current_ssh '' ''; then
-                    echo -e "${YELLOW}操作已取消。${NC}"
+                    echo -e "${YELLOW}已取消。${NC}"
                 elif apply_if_configured "$SSH_CONFIRMATION_TOKEN" && self_check; then
-                    echo -e "${GREEN}自检/重建完成。${NC}"
+                    echo -e "${GREEN}规则已检查并重建。${NC}"
                 else
-                    echo -e "${RED}自检/重建失败，请查看 systemctl status $SERVICE_NAME。${NC}"
+                    printf '%b%s%b\n' "$RED" "$(guard_ui_wrap "检查或重建失败，运行 systemctl status $SERVICE_NAME 查看原因。")" "$NC"
                 fi
                 ;;
             4) uninstall_feature ;;
             5) show_guard_logs ;;
             6) guard_ui_details ;;
             0) return 0 ;;
-            *) echo -e "${RED}无效选择。${NC}" ;;
+            *) echo -e "${RED}请输入 0-6 的编号。${NC}" ;;
         esac
         echo
         read -r -p '按回车继续...' || return 0

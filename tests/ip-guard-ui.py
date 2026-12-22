@@ -145,13 +145,17 @@ class GuardUI(unittest.TestCase):
     def test_uninstall_confirmation_names_ip_guard(self):
         self.configured()
         before = self.base.snapshot()
-        output = self.render(keys='n\n', no_color='1', args=('--uninstall',))
-        self.assertIn('确认卸载 IP Guard 并删除其配置？[y/N]', output)
-        self.assertNotIn('测试功能', output)
-        self.assertEqual(self.base.snapshot(), before)
+        for columns in (80, 60, 40):
+            with self.subTest(columns=columns):
+                output = self.render(columns, keys='n\n', no_color='1', args=('--uninstall',))
+                self.assertIn('确认卸载这个组件？会删除它的限制规则、服务、配置和日志 [y/N]',
+                              output.replace('\n', ''))
+                self.assertNotIn('测试功能', output)
+                self.assert_width(output, columns)
+                self.assertEqual(self.base.snapshot(), before)
 
     def test_title_matches_dog_at_all_widths(self):
-        title = '在线 IP / 并发连接限制'
+        title = '在线 IP 与连接数限制'
         for columns in (80, 60, 40, 27):
             with self.subTest(columns=columns):
                 output = self.render(columns)
@@ -226,7 +230,7 @@ class GuardUI(unittest.TestCase):
         output = self.render(40, no_color='1')
         self.assertIn('○ 尚未设置任何限制', output)
         self.assertIn('NAT', output)
-        self.assertIn('INPUT', output)
+        self.assertIn('- 只限制连到本机的连接，不管本机转发的流量。', output.replace('\n', ''))
         self.assertIn('SSH', output)
         self.assert_width(output, 40)
         self.assertEqual(self.base.snapshot(), {})
@@ -235,7 +239,7 @@ class GuardUI(unittest.TestCase):
         self.save_state()
         before = self.base.snapshot()
         output = self.render(40, no_color='1')
-        self.assertIn('■ 引擎未运行或状态未核验', output)
+        self.assertIn('■ 组件没有运行，或者无法确认。', output)
         self.assertIn('3. 自检并重建', output)
         self.assertNotIn('● 运行中', output)
         self.assertIn('未知', output)
@@ -365,11 +369,39 @@ fi
         self.save_state()
         before = self.base.snapshot()
         output = self.base.run_entry(keys='6\n8443\n\n0\n').stdout
-        self.assertIn('无可信来源记录', output)
+        self.assertIn('暂无来源记录', output)
         self.assertNotIn('192.0.2.1', output)
         self.base.run_entry(keys='6\n')
         result = self.base.run_entry(keys='6\n9999\n\n0\n')
-        self.assertIn('该端口未配置限制', result.stdout)
+        self.assertIn('这个端口没有设置限制', result.stdout)
+        self.assertEqual(before, self.base.snapshot())
+
+    def assert_zero_limits_refused(self):
+        before = self.base.snapshot()
+        operations = len(self.base.operations())
+        output = self.render(40, keys='1\n8443\n0\n0\n\n0\n', no_color='1')
+        with self.subTest(check='files'):
+            self.assertEqual(before, self.base.snapshot())
+        with self.subTest(check='operations'):
+            self.assertFalse([action for _, action in self.base.operations()[operations:]
+                              if action in ('-f', 'stop', 'disable', 'enable', 'restart', 'daemon-reload')])
+        with self.subTest(check='notice'):
+            self.assertIn('两项都是 0 等于不限制，没有保存。要取消这个端口的限制，选 2 删除限制。',
+                          output.replace('\n', ''))
+            self.assert_width(output, 40)
+
+    def test_zero_limits_do_not_create_configuration(self):
+        self.assert_zero_limits_refused()
+
+    def test_zero_limits_do_not_replace_an_existing_policy(self):
+        self.configured()
+        self.assert_zero_limits_refused()
+
+    def test_legacy_zero_limits_still_read_as_unrestricted(self):
+        self.base.write_config({'8443': {'max_ips': 0, 'max_connections': 0, 'idle_timeout': 300}})
+        before = self.base.snapshot()
+        self.assertEqual(json.loads(self.base.run_entry('--status', '--json').stdout)['ports'], {})
+        self.assertIn('尚未设置任何限制', self.base.run_entry('--list').stdout)
         self.assertEqual(before, self.base.snapshot())
 
     def test_add_flow_has_explanation(self):
@@ -379,7 +411,7 @@ fi
             with self.subTest(keys=keys):
                 output = self.render(40, keys=keys, no_color='1', eof=True)
                 self.assertIn('NAT', output)
-                self.assertIn('INPUT', output)
+                self.assertIn('- 只限制连到本机的连接，不管本机转发的流量。', output.replace('\n', ''))
                 self.assertIn('SSH', output)
                 self.assert_width(output, 40)
                 self.assertEqual(before, self.base.snapshot())
@@ -391,8 +423,8 @@ fi
         output = self.render(80, keys='12\n0\n\n0\n', no_color='1', script=namespace['DOG'])
         self.assertNotIn('\x1b[', output)
         component = output.split('请选择 [0-17]:', 1)[1].split('6. 端口详情', 1)[0]
-        self.assertEqual(component.count('在线 IP / 并发连接限制'), 1, component)
-        self.assertIn(' 在线 IP / 并发连接限制\n', component)
+        self.assertEqual(component.count('在线 IP 与连接数限制'), 1, component)
+        self.assertIn(' 在线 IP 与连接数限制\n', component)
         self.assertNotIn('测试中', output)
         self.assertNotIn('NAT', output)
         self.assertNotIn('FORWARD', output)

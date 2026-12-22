@@ -278,8 +278,8 @@ else:
         status = self.run_entry('--status').stdout
         self.assertIn(PORT, listing)
         self.assertIn(PORT, status)
-        self.assertEqual(listing.splitlines()[0], '=== 在线 IP / 并发连接限制 ===')
-        self.assertEqual(status.splitlines()[0], '在线 IP / 并发连接限制')
+        self.assertEqual(listing.splitlines()[0], '=== 在线 IP 与连接数限制 ===')
+        self.assertEqual(status.splitlines()[0], '在线 IP 与连接数限制')
         self.run_entry(keys='0\n')
         self.assertEqual(before, self.snapshot())
 
@@ -304,7 +304,7 @@ else:
                 self.assertEqual(self.snapshot(), {})
                 self.assertNotIn(('guard-systemctl', 'restart'), self.operations())
         result = self.run_entry(keys=prompt + 'y\nRESTRICT_SSH\n\n0\n', ssh=True)
-        self.assertIn('在线 IP 上限 2，连接上限 20', result.stdout)
+        self.assertIn(f'已保存：端口 {PORT}，在线 IP 最多 2，连接最多 20。', result.stdout)
         self.assertEqual(json.loads(self.config.read_text())['ports'][PORT]['max_connections'], 20)
         self.assertIn(('guard-systemctl', 'restart'), self.operations())
 
@@ -329,7 +329,7 @@ else:
         other_log.write_text('synthetic Dog log\n')
         originals = {item: (item.read_bytes(), item.stat().st_mtime_ns) for item in (dog_config, other_log)}
         result = self.run_entry('--uninstall', '--yes', script=self.installed)
-        self.assertIn('IP Guard 已卸载。', result.stdout)
+        self.assertIn('在线 IP 与连接数限制组件已卸载。', result.stdout)
         self.assertNotIn('测试功能', result.stdout)
         for path in (self.config, self.state, self.lock, self.installed, self.unit, self.kernel, *extras):
             self.assertFalse(path.exists(), path)
@@ -361,7 +361,7 @@ else:
     def test_last_policy_removal_stops_disables_and_can_reinstall(self):
         self.configured()
         result = self.run_entry(keys='2\n8443\n\n0\n')
-        self.assertIn('上限已删除', result.stdout)
+        self.assertIn(f'已删除端口 {PORT} 的全部限制。', result.stdout)
         self.assertEqual(json.loads(self.config.read_text())['ports'], {})
         self.assertFalse(self.kernel.exists())
         self.assertEqual(json.loads(self.manager.read_text()), {'enabled': False, 'active': False})

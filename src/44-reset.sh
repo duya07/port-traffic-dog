@@ -337,7 +337,7 @@ prompt_reset_policy() {
                 is_valid_date "$date" && ! date_lt "$date" "$today" || { echo -e "${RED}日期无效或早于今天${NC}" >&2; continue; }
                 jq -cn --arg d "$date" '{type: "fixed_date", date: $d}'; return 0 ;;
             0) echo '{"type":"none"}'; return 0 ;;
-            *) echo -e "${RED}请输入 0-5${NC}" >&2 ;;
+            *) echo -e "${RED}请输入 0-5 的编号。${NC}" >&2 ;;
         esac
     done
 }

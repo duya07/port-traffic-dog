@@ -322,7 +322,7 @@ mkdir -p "$(dirname "$CONFIG_FILE")"
 reset_systemctl_mock
 MOCK_DAEMON_RELOAD_RC=1
 uninstall_feature true > "$TEST_DIR/uninstall-reload.out" 2>&1
-grep -Fq 'daemon-reload 失败' "$TEST_DIR/uninstall-reload.out"
+grep -Fq '系统服务列表没有刷新' "$TEST_DIR/uninstall-reload.out"
 [ ! -e "$SERVICE_FILE" ]
 [ ! -e "$CONFIG_FILE" ]
 

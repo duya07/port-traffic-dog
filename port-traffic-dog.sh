@@ -2742,7 +2742,7 @@ prompt_reset_policy() {
                 is_valid_date "$date" && ! date_lt "$date" "$today" || { echo -e "${RED}日期无效或早于今天${NC}" >&2; continue; }
                 jq -cn --arg d "$date" '{type: "fixed_date", date: $d}'; return 0 ;;
             0) echo '{"type":"none"}'; return 0 ;;
-            *) echo -e "${RED}请输入 0-5${NC}" >&2 ;;
+            *) echo -e "${RED}请输入 0-5 的编号。${NC}" >&2 ;;
         esac
     done
 }
@@ -7443,7 +7443,7 @@ ${SCRIPT_NAME} v${SCRIPT_VERSION}
       dog notify <feishu|dingtalk|webhook|wecom> [--url -] [--enable|--disable]
           飞书和钉钉支持 --secret - 和 --keyword 词，通用 Webhook 支持 --header -。
           凭据从标准输入逐行读取。
-      dog notify test <feishu|dingtalk|webhook|wecom>  发送测试消息
+       dog notify test <feishu|dingtalk|webhook|wecom>  发送测试消息
       dog add <端口> [--remark R]  添加监控项；"80,443" 为一项，"80;443" 为两项，"8000-8010" 为端口段
       dog edit <ID|端口> [选项]    修改监控项：
           --add P,P   --del P,P   --set P,P        增加 / 删除 / 整组替换端口（流量连续）
@@ -7458,7 +7458,8 @@ ${SCRIPT_NAME} v${SCRIPT_VERSION}
 
 维护：--self-check  --repair  --restore-runtime  --tc-status  --recover-tc --manual|--auto
       --update [--force]  --uninstall [--keep-config]  --export [目录]  --import <文件>
-      --dependencies check|install|owned|remove [--all] [--yes]  --logs  --version
+       --dependencies check|install|owned|remove [--all] [--yes]  --logs  --version
+       参数写 - 的，从标准输入读取，密钥不会出现在命令行里。
 EOF
 }
 
