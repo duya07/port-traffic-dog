@@ -17,7 +17,7 @@ dog_log_event tc_apply 0 id=m3 port=443 rate=2mbit
 [ "$(stat -c %a "$(dirname "$LOG_FILE")")" = 700 ]
 grep -Eq 'event=tc_apply result=0$' "$LOG_FILE"
 grep -q ' id=m3 port=443 rate=2mbit ' "$LOG_FILE"
-grep -q '应用带宽限制：成功' "$LOG_FILE"
+grep -q '应用限速：成功' "$LOG_FILE"
 # 非法事件名与非白名单字段一律丢弃。
 dog_log_event $'bad\nevent' 0 'token=NEVER_STORE_THIS' >/dev/null 2>&1
 dog_log_event tc_apply 0 'token=NEVER_STORE_THIS' 'id=../../x' >/dev/null 2>&1

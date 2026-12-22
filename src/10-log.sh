@@ -41,8 +41,8 @@ dog_write_event() (
         monitor_split) description="拆分监控项" ;;
         monitor_merge) description="合并监控项" ;;
         monitor_notify) description="设置监控项推送开关" ;;
-        tc_apply) description="应用带宽限制" ;;
-        tc_clear) description="撤销带宽限制" ;;
+        tc_apply) description="应用限速" ;;
+        tc_clear) description="撤销限速" ;;
         expiry_apply) description="应用服务到期封锁" ;;
         expiry_clear) description="解除服务到期封锁" ;;
         traffic_reset) description="重置流量" ;;

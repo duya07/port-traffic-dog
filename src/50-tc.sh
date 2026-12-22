@@ -918,7 +918,7 @@ ensure_ingress_redirect_locked() {
     done
 }
 
-# 删除TC带宽限制
+# 删除 TC 限速
 
 normalize_tc_rate_to_bps() {
     local rate

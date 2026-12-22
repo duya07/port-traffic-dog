@@ -584,8 +584,8 @@ dog_write_event() (
         monitor_split) description="拆分监控项" ;;
         monitor_merge) description="合并监控项" ;;
         monitor_notify) description="设置监控项推送开关" ;;
-        tc_apply) description="应用带宽限制" ;;
-        tc_clear) description="撤销带宽限制" ;;
+        tc_apply) description="应用限速" ;;
+        tc_clear) description="撤销限速" ;;
         expiry_apply) description="应用服务到期封锁" ;;
         expiry_clear) description="解除服务到期封锁" ;;
         traffic_reset) description="重置流量" ;;
@@ -4173,7 +4173,7 @@ ensure_ingress_redirect_locked() {
     done
 }
 
-# 删除TC带宽限制
+# 删除 TC 限速
 
 normalize_tc_rate_to_bps() {
     local rate
@@ -4401,7 +4401,7 @@ recover_tc_runtime() {
     fi
 }
 
-# ── 按监控项的带宽限制 ────────────────────────────────────────────
+# ── 按监控项的限速 ────────────────────────────────────────────
 # 出向：nft 的 ptd_<id>_mark 链给命中端口的包打 mark（只占高 20 位，保留低 12 位），
 #       物理网卡上一条 fw 过滤器按 mark 把包归入该项的 HTB 子类。端口增删只改 nft 映射，TC 不动。
 # 入向：ingress 先于 nft，拿不到 mark；ifb0 上按成员端口用 flower 精确匹配（每成员 8 条：
@@ -4445,7 +4445,7 @@ tc_ntc_compatible() {
 
 tc_require_ntc_compatible() {
     tc_ntc_compatible && return 0
-    dog_error "检测到旧版 TrafficCop Lite：它无法识别 Dog 2.0 的限速类，同时运行会互相误判。请先把 TrafficCop Lite 升级到 1.2.0 或更高版本，再设置带宽限制。"
+    dog_error "检测到旧版 TrafficCop Lite：它无法识别 Dog 2.0 的限速类，同时运行会互相误判。请先把 TrafficCop Lite 升级到 1.2.0 或更高版本，再设置限速。"
     return 1
 }
 
@@ -7335,7 +7335,7 @@ self_check() {
         sc_ok "无监控项"
     fi
 
-    echo "[带宽限制]"
+    echo "[限速]"
     local any_tc=false
     while IFS= read -r id; do
         [ -n "$id" ] || continue
@@ -7426,7 +7426,7 @@ system_check_and_repair() {
     echo "· 同步到期封锁"; check_expirations || true
     echo "· 刷新统计与灾备"; stats_snapshot || true
     dog_unlock
-    echo "· 恢复带宽限制"; tc_restore_all || true
+    echo "· 恢复限速"; tc_restore_all || true
     echo "· 刷新定时任务"; cron_sync || true
     echo
     self_check

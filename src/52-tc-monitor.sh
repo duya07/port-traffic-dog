@@ -1,4 +1,4 @@
-# ── 按监控项的带宽限制 ────────────────────────────────────────────
+# ── 按监控项的限速 ────────────────────────────────────────────
 # 出向：nft 的 ptd_<id>_mark 链给命中端口的包打 mark（只占高 20 位，保留低 12 位），
 #       物理网卡上一条 fw 过滤器按 mark 把包归入该项的 HTB 子类。端口增删只改 nft 映射，TC 不动。
 # 入向：ingress 先于 nft，拿不到 mark；ifb0 上按成员端口用 flower 精确匹配（每成员 8 条：
@@ -42,7 +42,7 @@ tc_ntc_compatible() {
 
 tc_require_ntc_compatible() {
     tc_ntc_compatible && return 0
-    dog_error "检测到旧版 TrafficCop Lite：它无法识别 Dog 2.0 的限速类，同时运行会互相误判。请先把 TrafficCop Lite 升级到 1.2.0 或更高版本，再设置带宽限制。"
+    dog_error "检测到旧版 TrafficCop Lite：它无法识别 Dog 2.0 的限速类，同时运行会互相误判。请先把 TrafficCop Lite 升级到 1.2.0 或更高版本，再设置限速。"
     return 1
 }
 

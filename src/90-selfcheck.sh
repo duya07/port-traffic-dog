@@ -62,7 +62,7 @@ self_check() {
         sc_ok "无监控项"
     fi
 
-    echo "[带宽限制]"
+    echo "[限速]"
     local any_tc=false
     while IFS= read -r id; do
         [ -n "$id" ] || continue
@@ -153,7 +153,7 @@ system_check_and_repair() {
     echo "· 同步到期封锁"; check_expirations || true
     echo "· 刷新统计与灾备"; stats_snapshot || true
     dog_unlock
-    echo "· 恢复带宽限制"; tc_restore_all || true
+    echo "· 恢复限速"; tc_restore_all || true
     echo "· 刷新定时任务"; cron_sync || true
     echo
     self_check
