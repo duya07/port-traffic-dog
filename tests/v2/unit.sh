@@ -45,7 +45,7 @@ source_prefix_cases() (
     for script in "$ROOT/$name" "$T/prefix/rewritten"; do
         eval "$(awk '/^(release_asset_url|release_download_verified)\(\) \{/{p=1} p{print} p&&/^}/{p=0}' "$script")"
         download_url() { cp "$given" "$2"; }
-        [ "$(DOG_REPO=o/r release_asset_url x)" = https://github.com/o/r/releases/latest/download/x ] || { echo "直连地址带了前缀（$script）"; return 1; }
+        [ "$(release_asset_url x)" = "https://github.com/$DOG_REPO/releases/latest/download/x" ] || { echo "直连地址带了前缀（$script）"; return 1; }
         PORT_TRAFFIC_DOG_MIRROR="${p%/}"
         for given in "$ROOT/$name" "$T/prefix/rewritten"; do
             release_download_verified "$name" "$T/prefix/out" "$T/prefix/sums" || { echo "拒绝了 $given（$script）"; return 1; }
