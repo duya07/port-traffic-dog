@@ -24,13 +24,27 @@ download_url() {
 }
 
 # 下载 Release 资产并校验；$3 为已下载的 SHA256SUMS 文件。
+# 自建加速源（形如 https://代理/https://github.com/…）会给脚本里的 GitHub 地址加上自己的前缀，属于正常行为：
+# 哈希不符时去掉本机所用源（下载地址自带的前缀、镜像设置）再比一次，其余任何改动仍然拒绝。
+# 这里不要写引号紧跟完整 GitHub 地址的字符串，否则会被加速源一并改写。
 release_download_verified() {
-    local name="$1" out="$2" sums="$3" want got
-    download_url "$(release_asset_url "$name")" "$out" || { dog_error "下载 $name 失败"; return 1; }
+    local name="$1" out="$2" sums="$3" want got url own mirror="${PORT_TRAFFIC_DOG_MIRROR:-}" prefix pattern
+    url=$(release_asset_url "$name")
+    download_url "$url" "$out" || { dog_error "下载 $name 失败"; return 1; }
     want=$(awk -v n="$name" '$2 == n || $2 == "*" n { print $1; exit }' "$sums")
     [ -n "$want" ] || { dog_error "SHA256SUMS 中没有 $name"; return 1; }
     got=$(sha256sum "$out" | awk '{print $1}')
-    [ "$want" = "$got" ] || { dog_error "$name 校验失败（期望 $want，实际 $got），已拒绝安装"; return 1; }
+    [ "$want" != "$got" ] || return 0
+    own="${url%https://*}"
+    for prefix in "$own" "${mirror:+${mirror%/}/}"; do
+        [ -n "$prefix" ] || continue
+        pattern=$(printf '%s' "$prefix" | sed 's/[][\.*^$|]/\\&/g')
+        got=$(sed "s|${pattern}https://|https://|g" "$out" | sha256sum | awk '{print $1}')
+        [ "$want" != "$got" ] || return 0
+    done
+    got=$(sha256sum "$out" | awk '{print $1}')
+    dog_error "$name 校验失败（期望 $want，实际 $got），已拒绝安装"
+    return 1
 }
 
 get_script_version_from_file() {

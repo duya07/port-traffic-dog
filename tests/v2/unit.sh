@@ -27,6 +27,34 @@ eq "每年" "$(calculate_yearly_next_date 2 29 2027-03-01)" "2028-02-29"
 eq "加天" "$(add_days_to_date 2026-12-31 1)" "2027-01-01"
 eq "减天" "$(add_days_to_date 2026-03-01 -1)" "2026-02-28"
 
+# 自建加速源会给脚本里的 GitHub 地址加上自己的前缀：还原后与发布版一致就放行，其他改动照样拒绝。
+# 用改写后的脚本再验一遍，保证经加速源装上的版本下次还能更新。
+source_prefix_cases() (
+    local name=port-traffic-dog.sh p='https://proxy.example.invalid/' script given
+    mkdir -p "$T/prefix"
+    sed -E "s#([\"'])(https://(raw\.githubusercontent|github)\.com/)#\\1${p}\\2#g" "$ROOT/$name" > "$T/prefix/rewritten"
+    cmp -s "$ROOT/$name" "$T/prefix/rewritten" && { echo '改写样本没有变化'; return 1; }
+    { cat "$T/prefix/rewritten"; echo '# changed'; } > "$T/prefix/tampered"
+    sha256sum "$ROOT/$name" | awk -v n="$name" '{print $1"  "n}' > "$T/prefix/sums"
+    dog_error() { :; }
+    for script in "$ROOT/$name" "$T/prefix/rewritten"; do
+        eval "$(awk '/^(release_asset_url|release_download_verified)\(\) \{/{p=1} p{print} p&&/^}/{p=0}' "$script")"
+        download_url() { cp "$given" "$2"; }
+        # 原脚本靠镜像设置认出前缀，被改写过的脚本靠自己的下载地址认出前缀。
+        if [ "$script" = "$ROOT/$name" ]; then PORT_TRAFFIC_DOG_MIRROR="${p%/}"; else unset PORT_TRAFFIC_DOG_MIRROR; fi
+        for given in "$ROOT/$name" "$T/prefix/rewritten"; do
+            release_download_verified "$name" "$T/prefix/out" "$T/prefix/sums" || { echo "拒绝了 $given（$script）"; return 1; }
+        done
+        given="$T/prefix/tampered"
+        if release_download_verified "$name" "$T/prefix/out" "$T/prefix/sums"; then echo "放行了被改动的内容（$script）"; return 1; fi
+    done
+    eval "$(awk '/^(release_asset_url|release_download_verified)\(\) \{/{p=1} p{print} p&&/^}/{p=0}' "$ROOT/$name")"
+    PORT_TRAFFIC_DOG_MIRROR=https://other.invalid; given="$T/prefix/rewritten"
+    if release_download_verified "$name" "$T/prefix/out" "$T/prefix/sums"; then echo '放行了别的源的前缀'; return 1; fi
+    return 0
+)
+eq "更新校验只容许所用源的前缀" "$(source_prefix_cases 2>&1; echo $?)" 0
+
 # 端口与大小
 eq "端口段规范化" "$(port_spec_normalize ' 8000-8000 ')" "8000"
 no_ port_spec_normalize 70000
