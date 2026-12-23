@@ -49,6 +49,7 @@ source_prefix_cases() (
         if release_download_verified "$name" "$T/prefix/out" "$T/prefix/sums"; then echo "放行了被改动的内容（$script）"; return 1; fi
     done
     eval "$(awk '/^(release_asset_url|release_download_verified)\(\) \{/{p=1} p{print} p&&/^}/{p=0}' "$ROOT/$name")"
+    # shellcheck disable=SC2034  # 由 eval 载入的 release_download_verified 读取
     PORT_TRAFFIC_DOG_MIRROR=https://other.invalid; given="$T/prefix/rewritten"
     if release_download_verified "$name" "$T/prefix/out" "$T/prefix/sums"; then echo '放行了别的源的前缀'; return 1; fi
     return 0
