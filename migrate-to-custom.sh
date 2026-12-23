@@ -137,7 +137,7 @@ fetch() {   # $1=资产名 $2=输出
         [ -f "$FROM_DIR/$1" ] && cp "$FROM_DIR/$1" "$2"
         return
     fi
-    local url="https://github.com/$REPO/releases/latest/download/$1" src
+    local host=github.com; local url="https://$host/$REPO/releases/latest/download/$1" src
     for src in "$url" "${MIRROR%/}/$url"; do
         curl -fsSL --connect-timeout 10 --max-time 120 "$src" -o "$2" 2>/dev/null && [ -s "$2" ] && return 0
     done

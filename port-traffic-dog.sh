@@ -6349,8 +6349,9 @@ restore_dog_state() {
 
 readonly SHORTCUT_MARKER="# port-traffic-dog shortcut"
 
+# 主机名单独传入：写成完整地址会被自建加速源改写，直连就变成走加速源。
 release_asset_url() {
-    printf 'https://github.com/%s/releases/latest/download/%s\n' "$DOG_REPO" "$1"
+    printf 'https://%s/%s/releases/latest/download/%s\n' github.com "$DOG_REPO" "$1"
 }
 
 # 下载到文件：先直连，失败再走镜像（PORT_TRAFFIC_DOG_MIRROR，默认 gh-proxy）。
@@ -6385,7 +6386,10 @@ release_download_verified() {
         [ -n "$prefix" ] || continue
         pattern=$(printf '%s' "$prefix" | sed 's/[][\.*^$|]/\\&/g')
         got=$(sed "s|${pattern}https://|https://|g" "$out" | sha256sum | awk '{print $1}')
-        [ "$want" != "$got" ] || return 0
+        [ "$want" = "$got" ] || continue
+        # 装进去的必须是发布版原文，否则直连地址也会带上加速源。
+        sed -i "s|${pattern}https://|https://|g" "$out" || return 1
+        [ "$want" != "$(sha256sum "$out" | awk '{print $1}')" ] || return 0
     done
     got=$(sha256sum "$out" | awk '{print $1}')
     dog_error "$name 校验失败（期望 $want，实际 $got），已拒绝安装"

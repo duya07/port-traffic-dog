@@ -32,7 +32,12 @@ eq "减天" "$(add_days_to_date 2026-03-01 -1)" "2026-02-28"
 source_prefix_cases() (
     local name=port-traffic-dog.sh p='https://proxy.example.invalid/' script given
     mkdir -p "$T/prefix"
-    sed -E "s#([\"'])(https://(raw\.githubusercontent|github)\.com/)#\\1${p}\\2#g" "$ROOT/$name" > "$T/prefix/rewritten"
+    # 常见加速源只改引号后紧跟的完整地址：发布文件里不能有这种写法，旧版更新器才能直接通过校验。
+    for given in "$name" port-ip-guard.sh migrate-to-custom.sh; do
+        sed -E "s#([\"'])(https://(raw\.githubusercontent|github)\.com/)#\\1${p}\\2#g" "$ROOT/$given" | cmp -s - "$ROOT/$given" || { echo "$given 会被加速源改写"; return 1; }
+    done
+    # 改写所有地址的加速源：校验通过后，文件必须已还原成发布版原文。
+    sed -E "s#https://(raw\.githubusercontent|github)\.com/#${p}&#g" "$ROOT/$name" > "$T/prefix/rewritten"
     cmp -s "$ROOT/$name" "$T/prefix/rewritten" && { echo '改写样本没有变化'; return 1; }
     { cat "$T/prefix/rewritten"; echo '# changed'; } > "$T/prefix/tampered"
     sha256sum "$ROOT/$name" | awk -v n="$name" '{print $1"  "n}' > "$T/prefix/sums"
@@ -40,10 +45,11 @@ source_prefix_cases() (
     for script in "$ROOT/$name" "$T/prefix/rewritten"; do
         eval "$(awk '/^(release_asset_url|release_download_verified)\(\) \{/{p=1} p{print} p&&/^}/{p=0}' "$script")"
         download_url() { cp "$given" "$2"; }
-        # 原脚本靠镜像设置认出前缀，被改写过的脚本靠自己的下载地址认出前缀。
-        if [ "$script" = "$ROOT/$name" ]; then PORT_TRAFFIC_DOG_MIRROR="${p%/}"; else unset PORT_TRAFFIC_DOG_MIRROR; fi
+        [ "$(DOG_REPO=o/r release_asset_url x)" = https://github.com/o/r/releases/latest/download/x ] || { echo "直连地址带了前缀（$script）"; return 1; }
+        PORT_TRAFFIC_DOG_MIRROR="${p%/}"
         for given in "$ROOT/$name" "$T/prefix/rewritten"; do
             release_download_verified "$name" "$T/prefix/out" "$T/prefix/sums" || { echo "拒绝了 $given（$script）"; return 1; }
+            cmp -s "$ROOT/$name" "$T/prefix/out" || { echo "装入的不是发布版原文：$given（$script）"; return 1; }
         done
         given="$T/prefix/tampered"
         if release_download_verified "$name" "$T/prefix/out" "$T/prefix/sums"; then echo "放行了被改动的内容（$script）"; return 1; fi
