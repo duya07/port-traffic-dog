@@ -5,6 +5,7 @@
 Per-port traffic accounting, quotas, expiry blocking and bandwidth limiting for Linux servers. A single Bash script built on nftables and tc.
 
 - Upstream: <https://github.com/zywe03/realm-xwPF> (`port-traffic-dog.sh` and `notifications/`)
+- 2.4.7 fixes changing a port range to one that overlaps the old range on Debian 11 and Ubuntu 22.04, and traffic being counted twice when old rules were left behind. On Alpine, the preinstall script now installs a working `flock`, and scheduled tasks can be written with the built-in crontab. The minimum nftables version is now 0.9.8.
 - 2.4.6 fixes the direct download address turning into the proxy address after updating through a self-hosted GitHub proxy; older versions can now update to this one through such a proxy without checksum failures.
 - 2.4.5 fixes checksum failures when updating through a self-hosted GitHub proxy: the proxy may prepend its own prefix to GitHub URLs in the script, and any other change is still rejected.
 - 2.4.4 rewrites the text in menus, status pages and prompts with consistent terms and full wrapping in narrow windows. Billing mode can be picked by number, replacing ports explains the effect and asks first, an online IP / connection limit with both values set to 0 is no longer saved, and a cron update failure is now reported. Menu numbers, commands and the config format are unchanged.
@@ -50,9 +51,9 @@ wget -O alpine-port-traffic-dog-preinstall.sh https://raw.githubusercontent.com/
 sh alpine-port-traffic-dog-preinstall.sh
 ```
 
-## 2) Upgrade to 2.4.6
+## 2) Upgrade to 2.4.7
 
-Upgrades from 1.5.23, 2.0.0, 2.1.0, 2.2.0, 2.3.0, 2.4.0, 2.4.1, 2.4.2, 2.4.3, 2.4.4 and 2.4.5 are tested. Custom builds older than 1.5.x should upgrade to 1.5.23 first.
+Upgrades from 1.5.23, 2.0.0, 2.1.0, 2.2.0, 2.3.0, 2.4.0, 2.4.1, 2.4.2, 2.4.3, 2.4.4, 2.4.5 and 2.4.6 are tested. Custom builds older than 1.5.x should upgrade to 1.5.23 first.
 
 1. Use the update menu of the installed version or `dog --update`. The new script then runs migration and restores rules. `telegram.sh` and `wecom.sh` exist only for the 1.5.x updater's checks; 2.x uses built-in notifications.
 2. Or run `migrate-to-custom.sh`, which also supports the original upstream 1.4.x/1.5.x:
@@ -255,10 +256,11 @@ bash tests/v2/unit.sh                 # pure functions
 bash tests/v2/machine-2.3.sh          # NIC collection, cycles, read-only CLI and menu (command stubs)
 bash tests/v2/telegram-multi.sh       # multiple recipients, per-recipient warnings and legacy configs (command stubs)
 sudo bash tests/v2/core.sh            # real nft inside unshare -n
-sudo bash tests/v2/upgrade-1.5.sh     # private-mount upgrades and migrations from 1.5.23 and 2.0.0 through 2.4.5
+sudo bash tests/v2/compat.sh          # older nft, leftover rules, busybox crontab and Alpine preinstall
+sudo bash tests/v2/upgrade-1.5.sh     # private-mount upgrades and migrations from 1.5.23 and 2.0.0 through 2.4.6
 bash tests/logging.sh; python3 tests/dependencies.py; python3 tests/menu-layout.py; bash tests/ip-guard-regression.sh
 ```
 
 Real TC tests load global kernel modules (ifb, sch_htb…), so run them only on disposable test machines. The entry point is TrafficCop Lite's `tests/integration-netns.sh` (`DOG_SCRIPT=…/port-traffic-dog.sh`).
 
-To release, run `tools/release.sh v2.4.6` to produce `dist/port-traffic-dog.sh`, `dist/port-ip-guard.sh` and `dist/SHA256SUMS`, then upload with `gh release create v2.4.6 dist/*`. `--update` and `migrate-to-custom.sh` only accept Release assets matching `SHA256SUMS`.
+To release, run `tools/release.sh v2.4.7` to produce `dist/port-traffic-dog.sh`, `dist/port-ip-guard.sh` and `dist/SHA256SUMS`, then upload with `gh release create v2.4.7 dist/*`. `--update` and `migrate-to-custom.sh` only accept Release assets matching `SHA256SUMS`.
