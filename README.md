@@ -30,7 +30,7 @@
 | 运行环境 | 依赖 crontab 首行 `PATH=` | 脚本自己补齐系统 PATH（1.5.x 曾因该行丢失推送空消息） |
 | 其他 | | 拆分 / 合并监控项；配置变更写审计日志；`--repair` 清理孤儿 TC 类；时区固定北京时间（不依赖 tzdata） |
 
-要求：Bash 4+、nftables ≥ 0.9.2、jq、iproute2、cron、flock、curl。真实内核实测：Debian 12（6.1，nft 1.0.6）与 Debian 13（6.12，nft 1.1.3）；Ubuntu、Alpine 只做过静态检查。限速需要内核 `sch_htb`、`cls_fw`、`cls_flower`、`ifb`、`act_mirred`。
+要求：Bash 4+、nftables ≥ 0.9.8、jq、iproute2、cron、flock、curl。真实内核实测：Debian 12（6.1，nft 1.0.6）与 Debian 13（6.12，nft 1.1.3）；Debian 11（nft 0.9.8）、Ubuntu 22.04（nft 1.0.2）、Alpine 3.18 和 3.22 在容器里用真实 nft 跑过核心测试，没有测限速。限速需要内核 `sch_htb`、`cls_fw`、`cls_flower`、`ifb`、`act_mirred`。
 
 ## 1) 安装
 
@@ -41,7 +41,7 @@ bash port-traffic-dog.sh            # 首次运行自动安装到 /usr/local/bin
 
 国内网络可在 URL 前加 `https://v6.gh-proxy.org/`。
 
-Alpine 先运行预装脚本补齐依赖（bash、nftables、iproute2、jq、dcron、curl、util-linux 等）并启动 `crond`：
+Alpine 先运行预装脚本补齐依赖（bash、nftables、iproute2、jq、dcron、curl、flock 等）并启动 `crond`：
 
 ```bash
 wget -O alpine-port-traffic-dog-preinstall.sh https://raw.githubusercontent.com/duya07/port-traffic-dog/main/alpine-port-traffic-dog-preinstall.sh

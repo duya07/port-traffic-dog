@@ -112,7 +112,7 @@ monitor_edit_ports() {
     fi
     snap=$(_config_snapshot)
     config_update '.monitors[$id].ports = $p' --arg id "$id" --argjson p "$new" || { dog_unlock; return 1; }
-    if ! nft_change_ports "$id" "$old" "$new"; then
+    if ! nft_change_ports "$id"; then
         _config_restore "$snap"
         dog_unlock
         dog_log_event monitor_edit 1 "id=$id"
@@ -158,10 +158,14 @@ monitor_split() {
       --arg r "$remark" --arg now "$now" --argjson copy "$([ "$copy" = copy ] && echo true || echo false)" ||
         { dog_unlock; return 1; }
     rt=$(nft_runtime_json 2>/dev/null || echo null)
-    if [ "$rt" = "null" ] || ! {
-            nft_render_elements delete "$id" "$move" "$(monitor_tc_mark "$id" >/dev/null && echo with_mark)"
-            nft_render_monitor "$new_id" 0 0 0
-        } | nft_apply; then
+    if [ "$rt" = "null" ] || ! if nft_has_leftovers "$rt" "$new_id"; then
+            nft_rebuild_all "$new_id"
+        else
+            {
+                nft_render_elements delete "$id" "$move" "$(monitor_tc_mark "$id" >/dev/null && echo with_mark)"
+                nft_render_monitor "$new_id" 0 0 0
+            } | nft_apply
+        fi; then
         _config_restore "$snap"
         dog_unlock; dog_log_event monitor_split 1 "id=$id"; return 1
     fi

@@ -32,7 +32,7 @@ The interface and notification messages are in Chinese.
 | Runtime | Relied on a `PATH=` first line in crontab | The script sets a full system PATH itself (1.5.x sent empty reports when that line was missing) |
 | Other | | Split and merge monitors; audit log for config changes; `--repair` removes orphaned TC classes; fixed Beijing time (no tzdata needed) |
 
-Requirements: Bash 4+, nftables ≥ 0.9.2, jq, iproute2, cron, flock, curl. Tested on real kernels: Debian 12 (6.1, nft 1.0.6) and Debian 13 (6.12, nft 1.1.3). Ubuntu and Alpine have only been checked statically. Bandwidth limiting needs the kernel modules `sch_htb`, `cls_fw`, `cls_flower`, `ifb` and `act_mirred`.
+Requirements: Bash 4+, nftables ≥ 0.9.8, jq, iproute2, cron, flock, curl. Tested on real kernels: Debian 12 (6.1, nft 1.0.6) and Debian 13 (6.12, nft 1.1.3). On Debian 11 (nft 0.9.8), Ubuntu 22.04 (nft 1.0.2) and Alpine 3.18 and 3.22, the core tests pass in containers with real nft; bandwidth limiting was not tested there. Bandwidth limiting needs the kernel modules `sch_htb`, `cls_fw`, `cls_flower`, `ifb` and `act_mirred`.
 
 ## 1) Install
 
@@ -43,7 +43,7 @@ bash port-traffic-dog.sh            # first run installs to /usr/local/bin and c
 
 From mainland China networks you can prefix the URL with `https://v6.gh-proxy.org/`.
 
-On Alpine, run the preinstall script first. It installs the dependencies (bash, nftables, iproute2, jq, dcron, curl, util-linux…) and starts `crond`:
+On Alpine, run the preinstall script first. It installs the dependencies (bash, nftables, iproute2, jq, dcron, curl, flock…) and starts `crond`:
 
 ```bash
 wget -O alpine-port-traffic-dog-preinstall.sh https://raw.githubusercontent.com/duya07/port-traffic-dog/main/alpine-port-traffic-dog-preinstall.sh

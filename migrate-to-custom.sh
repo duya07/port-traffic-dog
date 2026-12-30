@@ -85,7 +85,7 @@ restore_crontab() (
     flock -w 30 5 || return 1
     current=$(crontab -l 2>&1) || rc=$?
     if [ "$rc" -ne 0 ]; then
-        grep -qi 'no crontab' <<< "$current" || return 1
+        grep -Eqi "no crontab|can't open '[^']*': no such file" <<< "$current" || return 1
         current=""
     fi
     if [ "$had_crontab" = true ]; then

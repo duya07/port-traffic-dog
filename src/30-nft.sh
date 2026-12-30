@@ -288,18 +288,31 @@ nft_desired_json() {
 }
 
 # 整表重建：优先保留内核当前计数，缺失的再从灾备文件补。调用方持有 Dog 锁。
+# $1 为刚新建的监控项 ID（可省略）：它从 0 开始，不沿用残留规则或旧灾备里同 ID 的计数。
 nft_rebuild_all() {
     local values backup rt
     backup=$(traffic_backup_values)
     if rt=$(nft_runtime_json 2>/dev/null); then values=$(nft_read_values "$rt" "$backup") || return 1; else values='{}'; fi
     values=$(jq -cn --argjson cur "$values" --argjson bak "$backup" '$bak + $cur')
+    if [ -n "${1:-}" ]; then values=$(jq -c --arg id "$1" 'del(.[$id])' <<< "$values") || return 1; fi
     nft_render_table "$values" | nft_apply || return 1
     dog_log_event runtime_restore 0
 }
 
+# 表里是否有残留：属于新建监控项 $2，或属于配置中不存在的监控项。
+# 对已有的链再 add rule 是追加，同一份流量会被重复计数，因此新建前必须先清掉。
+nft_has_leftovers() {
+    jq -e --arg id "$2" --slurpfile cfg "$CONFIG_FILE" '
+        ($cfg[0].monitors | del(.[$id])) as $known |
+        [ (.counters, .quotas, .chains | keys[]), (.maps[] | .[]) ] |
+        any(.[]; (capture("^ptd_(?<id>m[0-9]+)_")? // empty).id as $i | $known | has($i) | not)
+    ' <<< "$1" >/dev/null
+}
+
 nft_add_monitor() {
-    local id="$1"
-    { nft_runtime_json >/dev/null 2>&1 && nft_table_exists; } || { nft_rebuild_all; return; }
+    local id="$1" rt
+    rt=$(nft_runtime_json 2>/dev/null) || { nft_rebuild_all "$id"; return; }
+    if nft_has_leftovers "$rt" "$id"; then nft_rebuild_all "$id"; return; fi
     nft_render_monitor "$id" 0 0 0 | nft_apply
 }
 
@@ -334,15 +347,20 @@ nft_remove_monitor() {
     nft_render_remove_monitor "$id" "$rt" | nft_apply
 }
 
-# 端口变更：只增删 map 元素（单事务）。计数与配额对象不动。
+# 端口变更：在一个事务里清空映射再填回，其他监控项的元素照内核现状原样写回。
+# 计数、配额、链与规则都不动。不用“先删旧段再加新段”：nft 1.0.2 及更早版本检查重叠时
+# 不认同一事务里的删除，新旧端口段有重叠就会拒绝（interval overlaps with an existing one）。
 nft_change_ports() {
-    local id="$1" old_json="$2" new_json="$3" added removed with_mark=""
-    added=$(jq -cn --argjson a "$new_json" --argjson b "$old_json" '$a - $b')
-    removed=$(jq -cn --argjson a "$old_json" --argjson b "$new_json" '$a - $b')
-    monitor_tc_mark "$id" >/dev/null && with_mark=with_mark
+    local id="$1" rt t
+    t=$(nft_t)
+    rt=$(nft_runtime_json 2>/dev/null) || { dog_error "nftables 规则缺失或无法读取，请先运行 dog --repair"; return 1; }
     {
-        nft_render_elements delete "$id" "$removed" "$with_mark"
-        nft_render_elements add "$id" "$added"
+        jq -r --arg id "$id" --arg t "$t" '
+            .maps | to_entries[] | .key as $map |
+            [.value | to_entries[] | select(.value | startswith("ptd_\($id)_") | not) | "\(.key) : jump \(.value)"] |
+            "flush map \($t) \($map)", (select(length > 0) | "add element \($t) \($map) { \(join(", ")) }")
+        ' <<< "$rt"
+        nft_render_elements add "$id" "$(monitor_ports_json "$id")"
     } | nft_apply
 }
 

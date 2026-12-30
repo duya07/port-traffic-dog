@@ -9,7 +9,7 @@ sc_err() { echo -e "  ${RED}✗${NC} $*"; SC_ERRORS=$((SC_ERRORS + 1)); }
 nft_version_ok() {
     local v
     v=$(nft --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n1)
-    [ -n "$v" ] && ! version_lt "$v" "0.9.2"
+    [ -n "$v" ] && ! version_lt "$v" "0.9.8"
 }
 
 # 只读自检；有错误返回 1。
@@ -22,7 +22,7 @@ self_check() {
     for cmd in nft jq tc ip crontab curl flock awk ss sha256sum; do
         if command -v "$cmd" >/dev/null 2>&1; then :; else sc_err "缺少命令：$cmd"; fi
     done
-    if nft_version_ok; then sc_ok "nftables $(nft --version 2>/dev/null | awk '{print $2}')（需要 ≥ 0.9.2）"; else sc_err "nftables 版本过低或不可用（需要 ≥ 0.9.2）"; fi
+    if nft_version_ok; then sc_ok "nftables $(nft --version 2>/dev/null | awk '{print $2}')（需要 ≥ 0.9.8）"; else sc_err "nftables 版本过低或不可用（需要 ≥ 0.9.8）"; fi
     exe=$(get_script_exec_path)
     # 用 cron 的最小环境运行一次，确认脚本自身能找到 nft（1.5.x 的空推送就是在这里失败）。
     if env -i HOME=/root PATH=/usr/bin:/bin "$exe" --cron-env-probe >/dev/null 2>&1; then

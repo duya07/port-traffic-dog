@@ -11,7 +11,8 @@ read_root_crontab() {
     local out rc=0
     out=$(crontab -l 2>&1) || rc=$?
     if [ "$rc" -ne 0 ]; then
-        grep -qi "no crontab" <<< "$out" && return 0
+        # 没有任务文件：多数 cron 报 no crontab for root，busybox 报 can't open 'root': No such file or directory。
+        grep -Eqi "no crontab|can't open '[^']*': no such file" <<< "$out" && return 0
         echo "读取 root crontab 失败：$out" >&2
         return 1
     fi

@@ -20,7 +20,7 @@ with_guard=false
 
 echo "[1/4] 安装依赖..."
 apk update
-# nftables ≥ 0.9.2（verdict map）；iproute2 提供 tc；util-linux-misc 提供 flock；tzdata 用于北京时间显示。
+# nftables ≥ 0.9.8；iproute2 提供 tc；flock 包提供完整版 flock（busybox 自带的不支持 -w）；tzdata 用于北京时间显示。
 apk add --no-cache \
     bash \
     nftables \
@@ -32,7 +32,7 @@ apk add --no-cache \
     dcron \
     ca-certificates \
     curl \
-    util-linux-misc \
+    flock \
     tzdata
 if [ "$with_guard" = true ]; then
     apk add --no-cache python3 libnetfilter_queue
@@ -63,9 +63,16 @@ for tool in bash nft tc ss jq awk cron crontab curl flock sha256sum; do
     fi
 done
 
+# 光有命令不够：busybox 自带的 flock 不支持 -w，装了也不能用。
+lock_probe=$(mktemp)
+if command -v flock >/dev/null 2>&1 && ! flock -w 1 "$lock_probe" true >/dev/null 2>&1; then
+    missing="$missing flock(当前版本不支持-w)"
+fi
+rm -f "$lock_probe"
+
 nft_version=$(nft --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n1 || true)
-if [ -n "$nft_version" ] && [ "$(printf '%s\n0.9.2\n' "$nft_version" | sort -V | head -n1)" != "0.9.2" ]; then
-    missing="$missing nftables>=0.9.2(当前$nft_version)"
+if [ -n "$nft_version" ] && [ "$(printf '%s\n0.9.8\n' "$nft_version" | sort -V | head -n1)" != "0.9.8" ]; then
+    missing="$missing nftables>=0.9.8(当前$nft_version)"
 fi
 
 if [ -n "$missing" ]; then
